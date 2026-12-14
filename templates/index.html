@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tisséo Nano — Horaires de Bus en Temps Réel</title>
+    <meta name="description" content="Consultez les horaires et l'info-trafic du réseau Tisséo à Toulouse en temps réel sur votre mobile.">
+    <!-- Balises OpenGraph -->
+    <meta property="og:site_name" content="Tisséo Nano">
+    <meta property="og:title" content="Tisséo Nano — Horaires en Temps Réel">
+    <meta property="og:description" content="Horaires et Info-Trafic en temps réel pour le réseau Tisséo.">
+    <meta property="og:image" content="/og.png">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+    <!-- PWA & Icônes -->
+    <link rel="icon" href="/logo.png">
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#1b1642">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="/logo.png">
+    <link rel="stylesheet" href="/style.css?v=16">
+</head>
+<body data-page="index">
+    <div class="container">
+        <!-- Panneau d'Info-Trafic -->
+        <div class="panel panel-trafic">
+            <h2>
+                <svg class="section-header-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span>Info-Trafic</span>
+            </h2>
+            <div id="alert-filter-badges" class="alert-filter-bar"></div>
+            <div id="alerts-container">
+                <div class="skeleton-list">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panneau de Recherche / Prochains passages -->
+        <div class="panel panel-search is-empty">
+            <div class="panel-header-wrapper">
+                <a href="/" class="panel-header-link">
+                    <h2>
+                        <svg class="section-header-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="10"></circle>
+                            <polyline points="12 6 12 12 16 14"></polyline>
+                        </svg>
+                        <span>Prochains passages</span>
+                    </h2>
+                </a>
+                <button type="button" id="btn-header-search" class="btn-header-search" onclick="reopenStopSearch()" style="display: none;" title="Rechercher un autre arrêt" aria-label="Rechercher un autre arrêt">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                </button>
+            </div>
+
+            <div id="empty-state-logo-wrap" class="empty-state-logo-wrap">
+                <img src="/logo.png" alt="Tisséo Nano" class="empty-state-logo">
+            </div>
+
+            <div class="filter-group" id="stop-search-box">
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt (ex: Morbihan)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" style="display: none;" title="Arrêts à proximité" aria-label="Arrêts à proximité">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                    </svg>
+                </button>
+                <button type="button" id="clear-stop-input" class="clear-input-btn" onclick="clearSearchInputText()" style="display: none;" aria-label="Effacer la saisie">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+                <ul id="stop-results" class="stop-list" style="display: none;"></ul>
+            </div>
+
+            <div id="selected-stop-header" class="selected-stop-header" style="display: none;">
+                <h3 id="selected-stop-title" class="selected-stop-title"></h3>
+            </div>
+            
+            <div id="stop-schedule-container">
+                <div id="initial-search-prompt" class="initial-search-prompt">
+                    <button onclick="openNearbyModal()" class="btn-display">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                            <circle cx="12" cy="10" r="3"></circle>
+                        </svg>
+                        <span>Se localiser</span>
+                    </button>
+                    <p class="empty-state-hint">Sélectionnez un arrêt pour voir les bus à venir</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Footer dépliable -->
+    <footer class="site-footer">
+        <details class="footer-about">
+            <summary>
+                <div>
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <line x1="12" y1="16" x2="12" y2="12"></line>
+                        <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                    </svg>
+                    <span>Tisséo Nano — Projet personnel par Phil_Goud</span>
+                </div>
+            </summary>
+            <div class="details-content">
+                <p>Réalisé par <strong>Phil_Goud</strong>. Projet personnel et indépendant basé sur les API publiques open data.</p>
+                <p><strong>Tisséo</strong> est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</p>
+                <p>Aucune donnée personnelle n'est collectée lors de votre visite. Contact : <a href="https://goud.so" target="_blank" rel="noopener noreferrer">https://goud.so</a></p>
+            </div>
+        </details>
+    </footer>
+
+    <!-- Modale de proximité -->
+    <div id="nearby-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nearby-modal-title">
+        <div class="modal-content nearby-modal-content">
+            <div class="nearby-modal-header">
+                <div class="nearby-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                    </svg>
+                    <h3 id="nearby-modal-title">Arrêts à proximité</h3>
+                </div>
+                <button type="button" class="nearby-modal-close" onclick="closeNearbyModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div id="nearby-results" class="nearby-results-body">
+                <p style="text-align:center; color: var(--text-muted);">Recherche de votre position...</p>
+            </div>
+        </div>
+    </div>
+
+    <script src="/script.js?v=16"></script>
+</body>
+</html>

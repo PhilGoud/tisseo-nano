@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ stop_name }} — Panneau de Départ Tisséo en Temps Réel</title>
+    <meta name="description" content="Prochains départs et horaires en temps réel pour l'arrêt {{ stop_name }} sur le réseau Tisséo.">
+    <!-- Balises OpenGraph Dynamiques -->
+    <meta property="og:site_name" content="Tisséo Nano">
+    <meta property="og:title" content="{{ stop_name }} — Prochains passages en temps réel">
+    <meta property="og:description" content="Consultez les prochains passages en temps réel à l'arrêt {{ stop_name }}.">
+    <meta property="og:image" content="/og.png">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+    <!-- PWA & Icônes -->
+    <link rel="icon" href="/logo.png">
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#1b1642">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="/logo.png">
+    <link rel="stylesheet" href="/style.css?v=16">
+</head>
+<body data-page="display" data-stop-id="{{ stop_id }}">
+    <!-- Bandeau défilant Info-Trafic (affiché si alertes filtrées > 0) -->
+    <div id="display-alerts-ticker" class="alerts-ticker" style="display: none;" role="region" aria-label="Info-Trafic en cours">
+        <div class="alerts-ticker-icon" title="Info-Trafic">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+        </div>
+        <div class="alerts-ticker-viewport">
+            <div id="display-alerts-ticker-track" class="alerts-ticker-track"></div>
+        </div>
+    </div>
+
+    <div class="board">
+        <div class="header">
+            <h1>{{ stop_name }}</h1>
+            <div class="header-right">
+                <div id="display-stop-badges"></div>
+                <div class="clock" id="live-clock">--:--:--</div>
+            </div>
+        </div>
+
+        <div class="table-wrapper">
+            <table class="board-table">
+                <thead>
+                    <tr>
+                        <th style="width: 15%;">Ligne</th>
+                        <th>Destination</th>
+                        <th style="width: 25%; text-align: right;">Départ</th>
+                    </tr>
+                </thead>
+                <tbody id="schedules-body">
+                    <tr><td colspan="3" style="text-align: center; color: #666;">Chargement des horaires...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Panneau latéral Info-Trafic -->
+    <div id="display-alerts-backdrop" class="alerts-drawer-backdrop" onclick="closeDisplayAlertsDrawer()"></div>
+    <aside id="display-alerts-drawer" class="alerts-drawer" aria-hidden="true">
+        <div class="alerts-drawer-header">
+            <div class="alerts-drawer-title">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span>Info-Trafic</span>
+            </div>
+            <button type="button" class="alerts-drawer-close" onclick="closeDisplayAlertsDrawer()" aria-label="Fermer">&times;</button>
+        </div>
+        <div class="alerts-drawer-body">
+            <div id="alert-filter-badges" class="alert-filter-bar"></div>
+            <div id="alerts-container">
+                <div class="skeleton-list">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Bouton flottant "i" (affiché si aucune alerte filtrée) -->
+    <button type="button" id="btn-floating-alerts" class="btn-floating-info" style="display: none;" onclick="openDisplayAlertsDrawer()" title="Info-Trafic" aria-label="Info-Trafic">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+        </svg>
+    </button>
+
+    <script src="/script.js?v=16"></script>
+</body>
+</html>

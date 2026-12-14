@@ -1,0 +1,31 @@
+# Environnement & secrets
+.env
+.env.*
+!.env.example
+
+# Base de données & données GTFS générées
+*.db
+*.sqlite
+*.sqlite3
+*.zip
+gtfs/
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Système & éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# États GTFS, sauvegardes & logs
+.gtfs_state/
+*.bak
+*.bak_*
+*.log

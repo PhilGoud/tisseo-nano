@@ -1,0 +1,30 @@
+services:
+  tisseo:
+    build: .
+    container_name: tisseo
+    restart: unless-stopped
+    labels:
+      - maintenance.auto-update=true
+    ports:
+      - 2015:8000
+    environment:
+      # Paramètres Système & Application
+      - TZ=Europe/Paris
+      - LOG_LEVEL=INFO
+      - FLASK_DEBUG=False
+      # Paramètres Chemins de l'application
+      - DATA_DIR=/app/data
+      - TMP_DIR=/app/tmp
+      # Paramètres API & Cache
+      - GTFS_RT_URL=https://api.tisseo.fr/opendata/gtfsrt/GtfsRt.json
+      - CACHE_DURATION=60
+      - HTTP_TIMEOUT=15
+      # Paramètres Métier
+      - NEARBY_STOPS_LIMIT=5
+      - SEARCH_LIMIT=20
+      - SCHEDULES_LIMIT=150
+    volumes:
+      - ./data:/app/data
+    tmpfs:
+      - /app/tmp
+networks: {}
