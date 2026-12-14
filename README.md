@@ -10,11 +10,62 @@ Application web et PWA légère permettant de consulter en temps réel les proch
 - **Mode Panneau (`/display/<stop_id>`)** : affichage plein écran pensé pour les écrans dédiés, avec conservation des lignes filtrées dans l'URL.
 - **PWA** : installable sur mobile et desktop avec mise en cache des ressources statiques.
 
-## Démarrage rapide (Docker)
+## Démarrage rapide
 
-    git clone https://github.com/PhilGoud/tisseo-nano.git
-    cd tisseo-nano
-    docker compose up -d --build
+### Via Docker Compose (image Docker Hub — recommandé)
+
+Crée un fichier `docker-compose.yml` :
+
+```yaml
+services:
+  tisseo:
+    image: philgoud/tisseo-nano:latest
+    container_name: tisseo
+    restart: unless-stopped
+    ports:
+      - "2015:8000"
+    environment:
+      - TZ=Europe/Paris
+      - LOG_LEVEL=INFO
+      - DATA_DIR=/app/data
+      - TMP_DIR=/app/tmp
+      - GTFS_RT_URL=https://api.tisseo.fr/opendata/gtfsrt/GtfsRt.json
+      - CACHE_DURATION=60
+      - HTTP_TIMEOUT=15
+      - NEARBY_STOPS_LIMIT=5
+      - SEARCH_LIMIT=20
+      - SCHEDULES_LIMIT=150
+    volumes:
+      - ./data:/app/data
+    tmpfs:
+      - /app/tmp
+```
+
+Puis démarre le conteneur :
+
+```bash
+docker compose up -d
+```
+
+### Via Docker CLI (`docker run`)
+
+```bash
+docker run -d \
+  --name tisseo \
+  --restart unless-stopped \
+  -p 2015:8000 \
+  -e TZ=Europe/Paris \
+  -v ./data:/app/data \
+  philgoud/tisseo-nano:latest
+```
+
+### Depuis les sources (build local)
+
+```bash
+git clone https://github.com/PhilGoud/tisseo-nano.git
+cd tisseo-nano
+docker compose up -d --build
+```
 
 L'application est accessible par défaut sur le port `2015` (`http://localhost:2015`).
 
