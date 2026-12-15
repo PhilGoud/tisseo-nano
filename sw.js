@@ -1,9 +1,17 @@
-const CACHE_NAME = 'tisseo-nano-v27';
+// lowNetworkTimeout : bascule vite sur le cache en cas de réseau lent ou instable
+function fetchWithTimeout(request, timeoutMs = 3500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal, cache: request.mode === 'navigate' ? 'no-store' : 'default' })
+    .finally(() => clearTimeout(timer));
+}
+
+const CACHE_NAME = 'tisseo-nano-v29';
 const ASSETS = [
     '/',
     '/style.css',
     '/script.js',
-    '/logo.png',
+    '/logo.webp',
     '/manifest.json'
 ];
 
@@ -20,6 +28,7 @@ self.addEventListener('install', (event) => {
 // sinon on se rabat sur le cache.
 self.addEventListener('fetch', (event) => {
     event.respondWith(
-        fetch(event.request).catch(() => caches.match(event.request))
+        fetchWithTimeout(event.request, event.request.mode === 'navigate' ? 3500 : 5000)
+            .catch(() => caches.match(event.request))
     );
 });

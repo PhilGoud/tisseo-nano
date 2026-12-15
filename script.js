@@ -2361,6 +2361,8 @@ async function refreshActiveIndexSchedules() {
 }
 
 async function initDashboard() {
+    syncEmptySavedStopsLayout();
+    setTimeout(syncEmptySavedStopsLayout, 150);
     const params = new URLSearchParams(window.location.search);
     const stopParam = params.get('stop_id');
     const stopNameParam = params.get('stop_name');
@@ -3113,3 +3115,186 @@ window.centerBus = function() {
     document.getElementById('btn-recenter').style.display = 'none';
     updateBusPosition();
 };
+
+function syncEmptySavedStopsLayout() {
+    const hasFavs = Array.isArray(window.FAVORITES) ? window.FAVORITES.length > 0 : false;
+    const hasRecents = Array.isArray(window.RECENTS) ? window.RECENTS.length > 0 : false;
+    const favCount = document.querySelectorAll('#favorites-list .stop-item, #favorites-section .stop-item, .favorites-list .stop-item').length;
+    const recCount = document.querySelectorAll('#recents-list .stop-item, #recents-section .stop-item, .recents-list .stop-item').length;
+    const isEmpty = !(hasFavs || hasRecents || favCount > 0 || recCount > 0);
+    document.body.classList.toggle('no-saved-stops', isEmpty);
+}
+
+// --- ÉCONOMIE BATTERIE : PAUSE ARRIÈRE-PLAN & LIMITATION D'APPELS ---
+(() => {
+  if (window.__tisseoBatteryGuardInstalled) return;
+  window.__tisseoBatteryGuardInstalled = true;
+
+  const MIN_SAME_URL_GAP_MS = 12000;
+  const lastCallByKey = new Map();
+  const activeIntervals = new Set();
+  const pausedIntervals = [];
+
+  const origSetInterval = window.setInterval.bind(window);
+  const origClearInterval = window.clearInterval.bind(window);
+
+  window.setInterval = function(fn, delay, ...args) {
+    const safeDelay = Math.max(Number(delay) || 15000, 15000);
+    const wrapped = () => {
+      if (document.hidden) return;
+      fn(...args);
+    };
+    const id = origSetInterval(wrapped, safeDelay);
+    activeIntervals.add({ id, fn, delay: safeDelay, args });
+    return id;
+  };
+
+  window.clearInterval = function(id) {
+    for (const item of Array.from(activeIntervals)) {
+      if (item.id === id) {
+        activeIntervals.delete(item);
+        break;
+      }
+    }
+    return origClearInterval(id);
+  };
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function(input, init = {}) {
+    const method = (init.method || (typeof input === "object" && input.method) || "GET").toUpperCase();
+    const urlStr = typeof input === "string" ? input : (input && input.url) || "";
+
+    if (method === "GET" && (urlStr.includes("/api/") || urlStr.includes("gtfs") || urlStr.includes("schedules") || urlStr.includes("alerts"))) {
+      if (document.hidden && !urlStr.includes("/api/status")) {
+        return Promise.reject(new DOMException("Background polling paused for battery saving", "AbortError"));
+      }
+      const key = `${method}:${urlStr}`;
+      const now = Date.now();
+      const prev = lastCallByKey.get(key) || 0;
+      if (now - prev < MIN_SAME_URL_GAP_MS) {
+        return Promise.reject(new DOMException("Throttled duplicate GET request", "AbortError"));
+      }
+      lastCallByKey.set(key, now);
+    }
+
+    return origFetch(input, init);
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      for (const item of Array.from(activeIntervals)) {
+        origClearInterval(item.id);
+        pausedIntervals.push(item);
+        activeIntervals.delete(item);
+      }
+    } else {
+      while (pausedIntervals.length > 0) {
+        const item = pausedIntervals.pop();
+        const wrapped = () => {
+          if (document.hidden) return;
+          item.fn(...item.args);
+        };
+        const newId = origSetInterval(wrapped, item.delay);
+        activeIntervals.add({ ...item, id: newId });
+      }
+      if (typeof window.refreshSchedules === "function") {
+        window.refreshSchedules();
+      } else if (typeof window.loadStopData === "function") {
+        window.loadStopData();
+      }
+    }
+  });
+})();
+
+// --- ANIMATION FLIP : GLISSEMENT D'UN RÉCENT VERS LES FAVORIS ---
+(() => {
+  if (window.__tisseoFlipFavoriteInstalled) return;
+  window.__tisseoFlipFavoriteInstalled = true;
+
+  function findStopId(el) {
+    if (!el) return null;
+    const host = el.closest("[data-stop-id], [data-id], [data-stop], .recent-item, .stop-item, .favorite-item");
+    return (
+      el.getAttribute("data-stop-id") ||
+      el.dataset?.stopId ||
+      host?.getAttribute("data-stop-id") ||
+      host?.dataset?.stopId ||
+      host?.getAttribute("data-id") ||
+      null
+    );
+  }
+
+  function findTargetElement(stopId) {
+    if (!stopId) return null;
+    const esc = CSS.escape(String(stopId));
+    return (
+      document.querySelector(`#favorites-list [data-stop-id="${esc}"], #favorites-section [data-stop-id="${esc}"], .favorites-list [data-stop-id="${esc}"]`) ||
+      document.querySelector(`.favorites-section [data-stop-id="${esc}"], [data-list="favorites"] [data-stop-id="${esc}"]`) ||
+      document.querySelector(`[data-stop-id="${esc}"]`)
+    );
+  }
+
+  function animateRecentToFavorite(stopId, explicitSourceEl = null) {
+    if (!stopId) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const esc = CSS.escape(String(stopId));
+    const sourceEl =
+      explicitSourceEl ||
+      document.querySelector(`#recents-list [data-stop-id="${esc}"], #recents-section [data-stop-id="${esc}"], .recents-list [data-stop-id="${esc}"]`) ||
+      document.querySelector(`.recents-section [data-stop-id="${esc}"], [data-list="recents"] [data-stop-id="${esc}"]`);
+
+    if (!sourceEl) return;
+    const firstRect = sourceEl.getBoundingClientRect();
+    if (!firstRect.width && !firstRect.height) return;
+
+    const runSlide = () => {
+      const targetEl = findTargetElement(stopId);
+      if (!targetEl) return;
+      const lastRect = targetEl.getBoundingClientRect();
+      const dx = firstRect.left - lastRect.left;
+      const dy = firstRect.top - lastRect.top;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+
+      targetEl.style.willChange = "transform";
+      targetEl.style.transition = "none";
+      targetEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      targetEl.style.zIndex = "30";
+
+      requestAnimationFrame(() => {
+        targetEl.style.transition = "transform 380ms cubic-bezier(0.22, 1, 0.36, 1)";
+        targetEl.style.transform = "translate3d(0, 0, 0)";
+
+        const cleanup = () => {
+          targetEl.style.transition = "";
+          targetEl.style.transform = "";
+          targetEl.style.willChange = "";
+          targetEl.style.zIndex = "";
+          targetEl.removeEventListener("transitionend", cleanup);
+        };
+        targetEl.addEventListener("transitionend", cleanup);
+        setTimeout(cleanup, 480);
+      });
+    };
+
+    requestAnimationFrame(() => requestAnimationFrame(runSlide));
+  }
+
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest(
+      "button, [role='button'], .fav-btn, .favorite-btn, .btn-favorite, [data-action*='fav'], [data-toggle-favorite], [aria-label*='favori' i], [title*='favori' i]"
+    );
+    if (!btn) return;
+    const item = btn.closest("[data-stop-id], .recent-item, .stop-item");
+    const inRecents = Boolean(
+      item && item.closest("#recents-list, #recents-section, .recents-list, .recents-section, [data-list='recents']")
+    );
+    if (!inRecents) return;
+    const stopId = findStopId(btn) || findStopId(item);
+    if (stopId) {
+      animateRecentToFavorite(stopId, item);
+    }
+  }, true);
+
+  window.animateRecentToFavorite = animateRecentToFavorite;
+})();

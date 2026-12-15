@@ -2856,3 +2856,48 @@ details.is-highlighted {
     max-width: none;
     padding: 10px 20px;
 }
+
+/* --- CENTRAGE & AÉRATION DESKTOP SANS FAVORIS NI RÉCENTS --- */
+@media (min-width: 900px) {
+    body.no-saved-stops .container {
+        align-items: stretch;
+    }
+
+    body.no-saved-stops .panel.panel-search.is-empty {
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        padding-top: 24px;
+        padding-bottom: 32px;
+    }
+
+    body.no-saved-stops .panel.panel-search.is-empty #home-top-utility-bar {
+        flex-shrink: 0;
+        margin-bottom: auto;
+    }
+
+    body.no-saved-stops .panel.panel-search.is-empty > :not(#home-top-utility-bar):not(.stop-top-header) {
+        margin-top: 9px;
+        margin-bottom: 9px;
+    }
+
+    body.no-saved-stops .panel.panel-search.is-empty > :not(#home-top-utility-bar):not(.stop-top-header):last-child {
+        margin-bottom: auto;
+    }
+}
+
+/* --- TRANSITION FLUIDE GLISSEMENT FAVORIS --- */
+.stop-item,
+.recent-item,
+.favorite-item {
+    backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stop-item,
+    .recent-item,
+    .favorite-item {
+        transition: none !important;
+        animation: none !important;
+    }
+}

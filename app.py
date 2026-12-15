@@ -1529,3 +1529,34 @@ def serve_logo_webp():
         if cand.exists():
             return send_file(str(cand), mimetype="image/png")
     return ("Not found", 404)
+
+
+
+@app.after_request
+def _gzip_response(response):
+    import gzip
+    try:
+        if response.direct_passthrough or response.status_code < 200 or response.status_code in (204, 304):
+            return response
+        if "Content-Encoding" in response.headers:
+            return response
+        accept_enc = request.headers.get("Accept-Encoding", "")
+        if "gzip" not in accept_enc.lower():
+            return response
+        mime = (response.mimetype or "").lower()
+        if not (mime.startswith("text/") or "json" in mime or "javascript" in mime or "xml" in mime):
+            return response
+        data = response.get_data()
+        if not data or len(data) < 500:
+            return response
+        compressed = gzip.compress(data, compresslevel=6)
+        if len(compressed) < len(data):
+            response.set_data(compressed)
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers["Content-Length"] = str(len(compressed))
+            vary = response.headers.get("Vary", "")
+            if "accept-encoding" not in vary.lower():
+                response.headers["Vary"] = (vary + ", Accept-Encoding").lstrip(", ")
+    except Exception:
+        pass
+    return response
