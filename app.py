@@ -8,7 +8,7 @@ import sqlite3
 import logging
 import csv
 import math
-from collections import defaultdict
+from collections import defaultdict, Counter
 from flask import Flask, jsonify, render_template, request, send_from_directory
 import unicodedata
 
@@ -44,7 +44,6 @@ ROUTES_FILE = os.path.join(DATA_DIR, "routes.txt")
 TRIPS_FILE = os.path.join(DATA_DIR, "trips.txt")
 STOP_TIMES_FILE = os.path.join(DATA_DIR, "stop_times.txt")
 
-# Configuration des logs avec le niveau dynamique
 numeric_log_level = getattr(logging, LOG_LEVEL, logging.INFO)
 logging.basicConfig(level=numeric_log_level, format='%(asctime)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -62,7 +61,7 @@ def init_db():
                 id TEXT PRIMARY KEY, route_id TEXT, header TEXT, description TEXT, severity INTEGER
             );
             CREATE TABLE IF NOT EXISTS trips (
-                trip_id TEXT PRIMARY KEY, route_id TEXT, vehicle_id TEXT, last_stop_name TEXT
+                trip_id TEXT PRIMARY KEY, route_id TEXT, vehicle_id TEXT, last_stop_name TEXT, direction_id TEXT
             );
             CREATE TABLE IF NOT EXISTS stops (
                 trip_id TEXT, stop_sequence INTEGER, stop_id TEXT, arrival_time INTEGER, delay INTEGER,
@@ -93,10 +92,36 @@ def init_db():
                 route_id TEXT NOT NULL,
                 PRIMARY KEY (stop_id, route_id)
             );
+            CREATE TABLE IF NOT EXISTS trip_directions (
+                trip_id TEXT PRIMARY KEY,
+                direction_id TEXT,
+                trip_headsign TEXT
+            );
+            CREATE TABLE IF NOT EXISTS stop_route_directions (
+                stop_id TEXT NOT NULL,
+                route_id TEXT NOT NULL,
+                dir_key TEXT NOT NULL,
+                headsign TEXT NOT NULL,
+                trip_count INTEGER DEFAULT 0,
+                PRIMARY KEY (stop_id, route_id, dir_key)
+            );
         ''')
+        try:
+            c.execute("ALTER TABLE trips ADD COLUMN direction_id TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 def _clean_spaces(name):
     return re.sub(r'\s+', ' ', (name or '')).strip()
+
+def _clean_headsign(headsign, route_short_name=''):
+    hs = _clean_spaces(headsign)
+    if not hs:
+        return ''
+    if route_short_name:
+        pattern = r'^' + re.escape(route_short_name.strip()) + r'\s*[-:–]\s*'
+        hs = re.sub(pattern, '', hs, flags=re.IGNORECASE).strip()
+    return hs
 
 def _stop_merge_key(name):
     if not name:
@@ -187,39 +212,40 @@ def merge_similar_stops(conn, max_distance_km=0.5):
                 if m[1] != canon_name:
                     cur.execute('INSERT OR REPLACE INTO stop_merges (raw_stop_id, canonical_stop_id, canonical_stop_name, distance_km, merged_at) VALUES (?, ?, ?, ?, ?)', (m[0], canon_id, canon_name, dist_km, now_ts))
                     merged_cnt += 1
-    # Fusion des initiales de prenoms correspondantes a proximite
-    init_stops=[]
-    full_stops=[]
-    for sid,sname,lat_r,lon_r in rows:
+
+    init_stops = []
+    full_stops = []
+    for sid, sname, lat_r, lon_r in rows:
         try:
-            lat=float(lat_r) if lat_r not in (None,"") else None
-            lon=float(lon_r) if lon_r not in (None,"") else None
-        except (ValueError,TypeError):
-            lat=lon=None
-        nn=re.sub(r"\s+"," ",remove_accents(sname)).strip()
-        m=re.match(r"^([a-z])\.(?:\s*([a-z])\.)?\s+(.+)$",nn)
+            lat = float(lat_r) if lat_r not in (None, "") else None
+            lon = float(lon_r) if lon_r not in (None, "") else None
+        except (ValueError, TypeError):
+            lat = lon = None
+        nn = re.sub(r"\s+", " ", remove_accents(sname)).strip()
+        m = re.match(r"^([a-z])\.(?:\s*([a-z])\.)?\s+(.+)$", nn)
         if m:
-            inits=m.group(1)+(m.group(2) or "")
-            rest=re.sub(r"[\s.-]+","",m.group(3))
-            init_stops.append((sid,sname.strip(),lat,lon,inits,rest))
+            inits = m.group(1) + (m.group(2) or "")
+            rest = re.sub(r"[\s.-]+", "", m.group(3))
+            init_stops.append((sid, sname.strip(), lat, lon, inits, rest))
         else:
-            parts=re.split(r"[\s-]+",nn)
-            full_stops.append((sid,sname.strip(),lat,lon,parts))
-    for isid,iname,ilat,ilon,inits,irest in init_stops:
-        if ilat is None or ilon is None: continue
-        n_i=len(inits)
-        for fsid,fname,flat,flon,fparts in full_stops:
-            if flat is None or flon is None or len(fparts)<=n_i: continue
-            if "".join(w[0] for w in fparts[:n_i] if w)==inits and "".join(fparts[n_i:])==irest:
-                d=_haversine_km(ilat,ilon,flat,flon)
-                if d<=max_distance_km:
-                    canon=cur.execute("SELECT canonical_stop_id,canonical_stop_name FROM stop_merges WHERE raw_stop_id=?",(fsid,)).fetchone()
-                    csid,cname=canon if canon else (fsid,fname)
-                    cur.execute("INSERT OR REPLACE INTO stop_merges (raw_stop_id,canonical_stop_id,canonical_stop_name,distance_km,merged_at) VALUES (?,?,?,?,?)",(isid,csid,cname,round(d,4),now_ts))
-                    merged_cnt+=1
+            parts = re.split(r"[\s-]+", nn)
+            full_stops.append((sid, sname.strip(), lat, lon, parts))
+    for isid, iname, ilat, ilon, inits, irest in init_stops:
+        if ilat is None or ilon is None:
+            continue
+        n_i = len(inits)
+        for fsid, fname, flat, flon, fparts in full_stops:
+            if flat is None or flon is None or len(fparts) <= n_i:
+                continue
+            if "".join(w[0] for w in fparts[:n_i] if w) == inits and "".join(fparts[n_i:]) == irest:
+                d = _haversine_km(ilat, ilon, flat, flon)
+                if d <= max_distance_km:
+                    canon = cur.execute("SELECT canonical_stop_id,canonical_stop_name FROM stop_merges WHERE raw_stop_id=?", (fsid,)).fetchone()
+                    csid, cname = canon if canon else (fsid, fname)
+                    cur.execute("INSERT OR REPLACE INTO stop_merges (raw_stop_id,canonical_stop_id,canonical_stop_name,distance_km,merged_at) VALUES (?,?,?,?,?)", (isid, csid, cname, round(d, 4), now_ts))
+                    merged_cnt += 1
 
     conn.commit()
-    # Nettoyage global des espaces multiples dans stops_info
     for sid, sname in cur.execute("SELECT stop_id, stop_name FROM stops_info WHERE stop_name IS NOT NULL").fetchall():
         cleaned_s = _clean_spaces(sname)
         if cleaned_s != sname:
@@ -239,25 +265,95 @@ def load_stop_routes(conn):
             PRIMARY KEY (stop_id, route_id)
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS trip_directions (
+            trip_id TEXT PRIMARY KEY,
+            direction_id TEXT,
+            trip_headsign TEXT
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS stop_route_directions (
+            stop_id TEXT NOT NULL,
+            route_id TEXT NOT NULL,
+            dir_key TEXT NOT NULL,
+            headsign TEXT NOT NULL,
+            trip_count INTEGER DEFAULT 0,
+            PRIMARY KEY (stop_id, route_id, dir_key)
+        )
+    """)
 
-    logger.info("▶ Calcul des lignes desservant chaque arrêt (trips.txt + stop_times.txt)...")
+    logger.info("▶ Calcul des lignes et directions desservant chaque arrêt (trips.txt + stop_times.txt)...")
     try:
-        trip_to_route = {}
+        route_short_names = {}
+        for rid, rshort in cur.execute("SELECT route_id, route_short_name FROM routes_info"):
+            if rid:
+                route_short_names[rid] = (rshort or '').strip()
+
+        stop_names = {}
+        for sid, sname in cur.execute("SELECT stop_id, stop_name FROM stops_info"):
+            if sid and sname:
+                stop_names[sid] = sname.strip()
+
+        trip_meta = {}
         with open(TRIPS_FILE, mode='r', encoding='utf-8-sig', newline='') as f:
             for row in csv.DictReader(f):
                 tid = (row.get('trip_id') or '').strip()
                 rid = (row.get('route_id') or '').strip()
+                did = (row.get('direction_id') or '').strip()
+                hs = _clean_headsign(row.get('trip_headsign') or '', route_short_names.get(rid, ''))
                 if tid and rid:
-                    trip_to_route[tid] = rid
+                    trip_meta[tid] = (rid, did, hs)
 
         stop_to_routes = defaultdict(set)
+        raw_dir_counts = defaultdict(Counter)
+        trip_last_stop = {}
+
         with open(STOP_TIMES_FILE, mode='r', encoding='utf-8-sig', newline='') as f:
             for row in csv.DictReader(f):
                 tid = (row.get('trip_id') or '').strip()
                 sid = (row.get('stop_id') or '').strip()
-                rid = trip_to_route.get(tid)
-                if sid and rid:
-                    stop_to_routes[sid].add(rid)
+                meta = trip_meta.get(tid)
+                if not (sid and meta):
+                    continue
+                rid, did, hs = meta
+                stop_to_routes[sid].add(rid)
+                try:
+                    seq = int(row.get('stop_sequence') or 0)
+                except ValueError:
+                    seq = 0
+                prev = trip_last_stop.get(tid)
+                if prev is None or seq >= prev[0]:
+                    trip_last_stop[tid] = (seq, sid)
+                raw_dir_counts[(sid, rid)][(did, hs)] += 1
+
+        # Compléter les headsigns vides avec le nom du terminus de la course
+        trip_dirs_rows = []
+        for tid, (rid, did, hs) in trip_meta.items():
+            if not hs and tid in trip_last_stop:
+                hs = stop_names.get(trip_last_stop[tid][1], '')
+            trip_dirs_rows.append((tid, did, hs))
+
+        # Construire jusqu'à 2 directions canoniques par (stop_id, route_id)
+        stop_route_dirs = defaultdict(dict)  # (stop_id, route_id) -> {dir_key: [headsign, count]}
+        for (sid, rid), counts in raw_dir_counts.items():
+            by_did = defaultdict(Counter)
+            by_hs = Counter()
+            for (did, hs), cnt in counts.items():
+                label = hs or 'Direction'
+                if did != '':
+                    by_did[did][label] += cnt
+                else:
+                    by_hs[label] += cnt
+
+            if by_did:
+                for did in sorted(by_did.keys())[:2]:
+                    best_label, total_cnt = by_did[did].most_common(1)[0]
+                    stop_route_dirs[(sid, rid)][did] = [best_label, sum(by_did[did].values())]
+            elif by_hs:
+                top_two = sorted(by_hs.most_common(2), key=lambda x: x[0])
+                for idx, (label, cnt) in enumerate(top_two):
+                    stop_route_dirs[(sid, rid)][str(idx)] = [label, cnt]
 
         # Propagation vers parent_station (ex: stop_point:SP_xxx -> stop_area:SA_yyy)
         parent_map = {}
@@ -266,10 +362,19 @@ def load_stop_routes(conn):
         ):
             parent_map[stop_id] = parent_station.strip()
 
+        def _merge_dir_dict(target_dict, source_dict):
+            for dkey, (lbl, cnt) in source_dict.items():
+                if dkey not in target_dict or cnt > target_dict[dkey][1]:
+                    target_dict[dkey] = [lbl, cnt]
+
         for stop_id, routes in list(stop_to_routes.items()):
             parent = parent_map.get(stop_id)
             if parent:
                 stop_to_routes[parent].update(routes)
+                for rid in routes:
+                    src_d = stop_route_dirs.get((stop_id, rid))
+                    if src_d:
+                        _merge_dir_dict(stop_route_dirs[(parent, rid)], src_d)
 
         # Propagation bidirectionnelle via stop_merges
         has_merges = cur.execute(
@@ -284,11 +389,23 @@ def load_stop_routes(conn):
                 if combined:
                     stop_to_routes[raw_id].update(combined)
                     stop_to_routes[canon_id].update(combined)
+                    for rid in combined:
+                        merged_d = {}
+                        _merge_dir_dict(merged_d, stop_route_dirs.get((raw_id, rid), {}))
+                        _merge_dir_dict(merged_d, stop_route_dirs.get((canon_id, rid), {}))
+                        if merged_d:
+                            stop_route_dirs[(raw_id, rid)] = {k: list(v) for k, v in merged_d.items()}
+                            stop_route_dirs[(canon_id, rid)] = {k: list(v) for k, v in merged_d.items()}
 
         rows_to_insert = [
             (stop_id, route_id)
             for stop_id, routes in stop_to_routes.items()
             for route_id in routes
+        ]
+        dir_rows_to_insert = [
+            (stop_id, route_id, dkey, val[0], val[1])
+            for (stop_id, route_id), dmap in stop_route_dirs.items()
+            for dkey, val in dmap.items()
         ]
 
         cur.execute("DELETE FROM stop_routes")
@@ -296,8 +413,18 @@ def load_stop_routes(conn):
             "INSERT OR IGNORE INTO stop_routes (stop_id, route_id) VALUES (?, ?)",
             rows_to_insert
         )
+        cur.execute("DELETE FROM trip_directions")
+        cur.executemany(
+            "INSERT OR REPLACE INTO trip_directions (trip_id, direction_id, trip_headsign) VALUES (?, ?, ?)",
+            trip_dirs_rows
+        )
+        cur.execute("DELETE FROM stop_route_directions")
+        cur.executemany(
+            "INSERT OR REPLACE INTO stop_route_directions (stop_id, route_id, dir_key, headsign, trip_count) VALUES (?, ?, ?, ?, ?)",
+            dir_rows_to_insert
+        )
         conn.commit()
-        logger.info(f"✔ Associations arrêt -> lignes enregistrées ({len(rows_to_insert)} paires).")
+        logger.info(f"✔ Associations arrêt -> lignes ({len(rows_to_insert)}) et directions ({len(dir_rows_to_insert)}) enregistrées.")
     except Exception as e:
         logger.error(f"Erreur lors du chargement de stop_routes : {e}")
 
@@ -362,7 +489,10 @@ def load_static_data():
     with sqlite3.connect(DB_FILE) as sr_conn:
         cur = sr_conn.cursor()
         cur.execute("SELECT count(*) FROM stop_routes")
-        if cur.fetchone()[0] == 0:
+        sr_count = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM stop_route_directions")
+        srd_count = cur.fetchone()[0]
+        if sr_count == 0 or srd_count == 0:
             load_stop_routes(sr_conn)
 
 def populate_rt_db(data):
@@ -380,10 +510,17 @@ def populate_rt_db(data):
             
             elif 'trip_update' in entity:
                 tu = entity['trip_update']
-                trip_id = tu.get('trip', {}).get('trip_id')
+                trip_info = tu.get('trip', {})
+                trip_id = trip_info.get('trip_id')
                 if trip_id:
-                    route_id = tu.get('trip', {}).get('route_id', 'Inconnue')
+                    route_id = trip_info.get('route_id', 'Inconnue')
                     vehicle_id = tu.get('vehicle', {}).get('id', 'Inconnu')
+                    rt_dir = trip_info.get('direction_id')
+                    direction_id = str(rt_dir).strip() if rt_dir is not None and str(rt_dir).strip() != '' else ''
+                    if not direction_id:
+                        res_dir = c.execute("SELECT direction_id FROM trip_directions WHERE trip_id = ?", (trip_id,)).fetchone()
+                        if res_dir and res_dir[0] is not None:
+                            direction_id = str(res_dir[0]).strip()
                     
                     stop_updates = tu.get('stop_time_update', [])
                     last_stop_id = str(stop_updates[-1].get('stop_id', '')) if stop_updates else ''
@@ -394,7 +531,10 @@ def populate_rt_db(data):
                         if res and res[0]:
                             last_stop_name = res[0]
 
-                    c.execute("INSERT OR REPLACE INTO trips VALUES (?, ?, ?, ?)", (trip_id, route_id, vehicle_id, last_stop_name))
+                    c.execute(
+                        "INSERT OR REPLACE INTO trips (trip_id, route_id, vehicle_id, last_stop_name, direction_id) VALUES (?, ?, ?, ?, ?)",
+                        (trip_id, route_id, vehicle_id, last_stop_name, direction_id)
+                    )
                     
                     for stop in stop_updates:
                         stop_id = str(stop.get('stop_id', ''))
@@ -540,7 +680,33 @@ def get_routes_for_stop(stop_id):
         WHERE sr.stop_id IN ({placeholders})
         ORDER BY route_type, CAST(route_short_name AS INTEGER), route_short_name
     """, tuple(all_stop_ids))
-    return [dict(ix) for ix in rows]
+
+    dir_rows = query_db(f"""
+        SELECT route_id, dir_key, headsign, SUM(trip_count) as total_trips
+        FROM stop_route_directions
+        WHERE stop_id IN ({placeholders})
+        GROUP BY route_id, dir_key, headsign
+        ORDER BY route_id, dir_key, total_trips DESC
+    """, tuple(all_stop_ids))
+
+    dirs_by_route = defaultdict(list)
+    seen_route_dir = set()
+    for dr in dir_rows:
+        key = (dr['route_id'], dr['dir_key'])
+        if key in seen_route_dir:
+            continue
+        seen_route_dir.add(key)
+        dirs_by_route[dr['route_id']].append({
+            'dir_key': dr['dir_key'],
+            'label': dr['headsign']
+        })
+
+    result = []
+    for ix in rows:
+        item = dict(ix)
+        item['directions'] = dirs_by_route.get(item['route_id'], [])[:2]
+        result.append(item)
+    return result
 
 # --- ROUTES HTML ---
 
@@ -557,12 +723,11 @@ def display_stop(stop_id):
     clean_id = stop_id.replace('stop_point:', '')
     return render_template('display.html', stop_id=clean_id, stop_name=stop_name)
 
-# Route pour servir style.css depuis le dossier templates
 @app.route('/style.css')
 def serve_css():
     return render_template('style.css'), 200, {'Content-Type': 'text/css'}
 
-# --- ROUTES PWA (Fichiers statiques à la racine) ---
+# --- ROUTES PWA ---
 
 @app.route('/manifest.json')
 def serve_manifest():
@@ -746,6 +911,7 @@ def get_stop_schedules(stop_id):
     placeholders = ','.join(['?'] * len(all_stop_ids))
     query = f"""
         SELECT t.trip_id, s.arrival_time, s.delay, t.last_stop_name,
+               COALESCE(t.direction_id, '') as direction_id,
                COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) as route_name,
                COALESCE(r.route_color, 'e36c0a') as route_color,
                COALESCE(r.route_text_color, 'ffffff') as route_text_color

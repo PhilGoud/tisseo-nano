@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tisseo-nano-v16';
+const CACHE_NAME = 'tisseo-nano-v26';
 const ASSETS = [
     '/',
     '/style.css',
