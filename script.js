@@ -1755,7 +1755,7 @@ async function refreshHomePreviews() {
 // --- GÉOLOCALISATION 100 % LOCALE & MODALES ---
 
 let stopsGeoCatalogCache = null;
-const GEO_CACHE_NAME = 'tisseo-nano-geo-v1';
+const GEO_CACHE_NAME = 'tisseo-nano-geo-v29';
 const NEARBY_RESULTS_LIMIT = 8;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -2131,10 +2131,7 @@ window.searchStops = async function() {
 
     updateSearchInputActions(query.length > 0);
 
-    if (query.length < 2) {
-        list.style.display = 'none';
-        return;
-    }
+    if (!query || query.trim().length === 0) { list.style.display = 'none'; return; }
 
     try {
         const res = await fetch(`/api/search_stops?q=${encodeURIComponent(query)}`);
@@ -3125,176 +3122,288 @@ function syncEmptySavedStopsLayout() {
     document.body.classList.toggle('no-saved-stops', isEmpty);
 }
 
-// --- ÉCONOMIE BATTERIE : PAUSE ARRIÈRE-PLAN & LIMITATION D'APPELS ---
+// --- DEBOUNCE RECHERCHE SANS MINIMUM ---
 (() => {
-  if (window.__tisseoBatteryGuardInstalled) return;
-  window.__tisseoBatteryGuardInstalled = true;
+  if (window.__tisseoSearchDebounceInstalled) return;
+  window.__tisseoSearchDebounceInstalled = true;
 
-  const MIN_SAME_URL_GAP_MS = 12000;
-  const lastCallByKey = new Map();
-  const activeIntervals = new Set();
-  const pausedIntervals = [];
+  const DEBOUNCE_MS = 180;
+  let timerId = null;
 
-  const origSetInterval = window.setInterval.bind(window);
-  const origClearInterval = window.clearInterval.bind(window);
+  const origSearchStops = typeof window.searchStops === "function" ? window.searchStops : null;
+  if (!origSearchStops) return;
 
-  window.setInterval = function(fn, delay, ...args) {
-    const safeDelay = Math.max(Number(delay) || 15000, 15000);
-    const wrapped = () => {
-      if (document.hidden) return;
-      fn(...args);
-    };
-    const id = origSetInterval(wrapped, safeDelay);
-    activeIntervals.add({ id, fn, delay: safeDelay, args });
-    return id;
-  };
+  async function runImmediateSearch() {
+    const input = document.getElementById("stop-search-input");
+    const list = document.getElementById("stop-results");
+    if (!input || !list) return;
 
-  window.clearInterval = function(id) {
-    for (const item of Array.from(activeIntervals)) {
-      if (item.id === id) {
-        activeIntervals.delete(item);
-        break;
-      }
-    }
-    return origClearInterval(id);
-  };
-
-  const origFetch = window.fetch.bind(window);
-  window.fetch = function(input, init = {}) {
-    const method = (init.method || (typeof input === "object" && input.method) || "GET").toUpperCase();
-    const urlStr = typeof input === "string" ? input : (input && input.url) || "";
-
-    if (method === "GET" && (urlStr.includes("/api/") || urlStr.includes("gtfs") || urlStr.includes("schedules") || urlStr.includes("alerts"))) {
-      if (document.hidden && !urlStr.includes("/api/status")) {
-        return Promise.reject(new DOMException("Background polling paused for battery saving", "AbortError"));
-      }
-      const key = `${method}:${urlStr}`;
-      const now = Date.now();
-      const prev = lastCallByKey.get(key) || 0;
-      if (now - prev < MIN_SAME_URL_GAP_MS) {
-        return Promise.reject(new DOMException("Throttled duplicate GET request", "AbortError"));
-      }
-      lastCallByKey.set(key, now);
+    const query = input.value;
+    if (typeof updateSearchInputActions === "function") {
+      updateSearchInputActions(query.length > 0);
     }
 
-    return origFetch(input, init);
+    if (!query || query.trim().length === 0) {
+      list.style.display = "none";
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/search_stops?q=${encodeURIComponent(query)}`);
+      if (typeof syncServerUpdatedAt === "function") syncServerUpdatedAt(res);
+      const stops = await res.json();
+      if (!Array.isArray(stops) || stops.length === 0) {
+        list.style.display = "none";
+        return;
+      }
+      list.innerHTML = "";
+      stops.forEach((s, i) => {
+        const li = document.createElement("li");
+        li.className = "stop-result-item";
+        li.style.setProperty("--stagger-idx", String(Math.min(i, 8)));
+        const communeHtml = s.commune ? `<span class="stop-result-commune">${s.commune}</span>` : "";
+        li.innerHTML = `
+          <div class="stop-result-main">
+            <span class="stop-result-name">${s.stop_name}</span>
+            ${communeHtml}
+          </div>
+          ${typeof renderStopBadges === "function" ? renderStopBadges(s.routes) : ""}
+        `;
+        li.onclick = () => window.selectStop(s.stop_id, s.stop_name, false, s.commune || "");
+        list.appendChild(li);
+      });
+      list.style.display = "block";
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  window.searchStops = function() {
+    if (timerId !== null) clearTimeout(timerId);
+    timerId = setTimeout(() => {
+      timerId = null;
+      runImmediateSearch();
+    }, DEBOUNCE_MS);
   };
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      for (const item of Array.from(activeIntervals)) {
-        origClearInterval(item.id);
-        pausedIntervals.push(item);
-        activeIntervals.delete(item);
-      }
-    } else {
-      while (pausedIntervals.length > 0) {
-        const item = pausedIntervals.pop();
-        const wrapped = () => {
-          if (document.hidden) return;
-          item.fn(...item.args);
-        };
-        const newId = origSetInterval(wrapped, item.delay);
-        activeIntervals.add({ ...item, id: newId });
-      }
-      if (typeof window.refreshSchedules === "function") {
-        window.refreshSchedules();
-      } else if (typeof window.loadStopData === "function") {
-        window.loadStopData();
-      }
-    }
-  });
+
 })();
 
-// --- ANIMATION FLIP : GLISSEMENT D'UN RÉCENT VERS LES FAVORIS ---
+// --- LIMITE & COMPTEUR DE CARACTÈRES SUGGESTION ---
 (() => {
-  if (window.__tisseoFlipFavoriteInstalled) return;
-  window.__tisseoFlipFavoriteInstalled = true;
+  if (window.__tisseoGotifyCounterInstalled) return;
+  window.__tisseoGotifyCounterInstalled = true;
 
-  function findStopId(el) {
-    if (!el) return null;
-    const host = el.closest("[data-stop-id], [data-id], [data-stop], .recent-item, .stop-item, .favorite-item");
-    return (
-      el.getAttribute("data-stop-id") ||
-      el.dataset?.stopId ||
-      host?.getAttribute("data-stop-id") ||
-      host?.dataset?.stopId ||
-      host?.getAttribute("data-id") ||
-      null
-    );
+  const LIMIT_MSG = 500;
+  const LIMIT_CONTACT = 60;
+
+  function bindCounter(inputId, counterId, limit) {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+
+    el.maxLength = limit;
+    el.setAttribute("maxlength", String(limit));
+    if ((el.value || "").length > limit) {
+      el.value = el.value.slice(0, limit);
+    }
+
+    let counter = document.getElementById(counterId);
+    if (!counter) {
+      counter = document.createElement("div");
+      counter.id = counterId;
+      counter.className = "suggestion-char-counter";
+      counter.setAttribute("aria-live", "polite");
+      el.insertAdjacentElement("afterend", counter);
+    }
+
+    const len = (el.value || "").length;
+    counter.textContent = `${len} / ${limit}`;
+    counter.classList.toggle("is-near-limit", len >= Math.floor(limit * 0.9) && len < limit);
+    counter.classList.toggle("is-full", len >= limit);
   }
 
-  function findTargetElement(stopId) {
-    if (!stopId) return null;
-    const esc = CSS.escape(String(stopId));
-    return (
-      document.querySelector(`#favorites-list [data-stop-id="${esc}"], #favorites-section [data-stop-id="${esc}"], .favorites-list [data-stop-id="${esc}"]`) ||
-      document.querySelector(`.favorites-section [data-stop-id="${esc}"], [data-list="favorites"] [data-stop-id="${esc}"]`) ||
-      document.querySelector(`[data-stop-id="${esc}"]`)
-    );
+  function updateGotifyCounters() {
+    bindCounter("gotify-message-input", "gotify-char-counter", LIMIT_MSG);
+    bindCounter("gotify-contact-input", "gotify-contact-char-counter", LIMIT_CONTACT);
   }
 
-  function animateRecentToFavorite(stopId, explicitSourceEl = null) {
-    if (!stopId) return;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    const esc = CSS.escape(String(stopId));
-    const sourceEl =
-      explicitSourceEl ||
-      document.querySelector(`#recents-list [data-stop-id="${esc}"], #recents-section [data-stop-id="${esc}"], .recents-list [data-stop-id="${esc}"]`) ||
-      document.querySelector(`.recents-section [data-stop-id="${esc}"], [data-list="recents"] [data-stop-id="${esc}"]`);
-
-    if (!sourceEl) return;
-    const firstRect = sourceEl.getBoundingClientRect();
-    if (!firstRect.width && !firstRect.height) return;
-
-    const runSlide = () => {
-      const targetEl = findTargetElement(stopId);
-      if (!targetEl) return;
-      const lastRect = targetEl.getBoundingClientRect();
-      const dx = firstRect.left - lastRect.left;
-      const dy = firstRect.top - lastRect.top;
-      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-
-      targetEl.style.willChange = "transform";
-      targetEl.style.transition = "none";
-      targetEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-      targetEl.style.zIndex = "30";
-
-      requestAnimationFrame(() => {
-        targetEl.style.transition = "transform 380ms cubic-bezier(0.22, 1, 0.36, 1)";
-        targetEl.style.transform = "translate3d(0, 0, 0)";
-
-        const cleanup = () => {
-          targetEl.style.transition = "";
-          targetEl.style.transform = "";
-          targetEl.style.willChange = "";
-          targetEl.style.zIndex = "";
-          targetEl.removeEventListener("transitionend", cleanup);
-        };
-        targetEl.addEventListener("transitionend", cleanup);
-        setTimeout(cleanup, 480);
-      });
-    };
-
-    requestAnimationFrame(() => requestAnimationFrame(runSlide));
-  }
-
-  document.addEventListener("click", (event) => {
-    const btn = event.target.closest(
-      "button, [role='button'], .fav-btn, .favorite-btn, .btn-favorite, [data-action*='fav'], [data-toggle-favorite], [aria-label*='favori' i], [title*='favori' i]"
-    );
-    if (!btn) return;
-    const item = btn.closest("[data-stop-id], .recent-item, .stop-item");
-    const inRecents = Boolean(
-      item && item.closest("#recents-list, #recents-section, .recents-list, .recents-section, [data-list='recents']")
-    );
-    if (!inRecents) return;
-    const stopId = findStopId(btn) || findStopId(item);
-    if (stopId) {
-      animateRecentToFavorite(stopId, item);
+  document.addEventListener("input", (event) => {
+    const id = event.target?.id;
+    if (id === "gotify-message-input" || id === "gotify-contact-input") {
+      updateGotifyCounters();
     }
   }, true);
 
-  window.animateRecentToFavorite = animateRecentToFavorite;
+  document.addEventListener("click", (event) => {
+    if (event.target.closest("#btn-home-gotify, #gotify-submit-btn, [onclick*='Gotify']")) {
+      setTimeout(updateGotifyCounters, 30);
+    }
+  }, true);
+
+  if (document.readyState !== "loading") {
+    updateGotifyCounters();
+  } else {
+    document.addEventListener("DOMContentLoaded", updateGotifyCounters);
+  }
+
+  window.updateGotifyCounters = updateGotifyCounters;
+})();
+
+// --- LOGIQUE BADGES INFO-TRAFIC MODE ARRÊT ---
+(() => {
+  if (window.__tisseoStopAlertBadgesInstalled) return;
+  window.__tisseoStopAlertBadgesInstalled = true;
+
+  let forceShowAllInactive = false;
+  let lastStopLabel = "";
+  let applyingFilter = false;
+
+  function inStopView() {
+    const header = document.getElementById("stop-top-header");
+    const panelSearch = document.getElementById("panel-search");
+    const titleEl = document.getElementById("selected-stop-title");
+    const visibleHeader = header && getComputedStyle(header).display !== "none";
+    const titleText = (titleEl?.textContent || "").trim();
+    const hasStop = Boolean(titleText && titleText.toLowerCase() !== "arrêt");
+    const activePanel = Boolean(panelSearch && !panelSearch.classList.contains("is-empty"));
+    return Boolean(visibleHeader || (activePanel && hasStop));
+  }
+
+  function normCode(val) {
+    return (val || "").replace(/\s+/g, " ").trim().split(" ")[0].toUpperCase();
+  }
+
+  function isGlobal(badge) {
+    const code = normCode(badge.dataset.alertRoute || badge.getAttribute("data-alert-route") || badge.textContent);
+    return code === "GLOBAL" || code.startsWith("GLOBAL");
+  }
+
+  function isSelected(badge) {
+    const cls = badge.className || "";
+    return (
+      badge.classList.contains("is-selected") ||
+      badge.classList.contains("active") ||
+      badge.classList.contains("selected") ||
+      badge.getAttribute("aria-pressed") === "true" ||
+      /\bis-selected\b|\bactive\b|\bselected\b/.test(cls)
+    );
+  }
+
+  function getServedRoutes() {
+    const served = new Set();
+    const root = document.getElementById("stop-schedule-container") || document.getElementById("panel-search");
+    if (!root) return served;
+    root.querySelectorAll("[data-route], .badge").forEach((el) => {
+      if (el.closest("#alert-filter-badges")) return;
+      const code = normCode(el.dataset.route || el.getAttribute("data-route") || el.textContent);
+      if (code && code !== "GLOBAL" && !code.startsWith("GLOBAL") && code !== "TOUTES") {
+        served.add(code);
+      }
+    });
+    return served;
+  }
+
+  function getAlertBadges() {
+    const box = document.getElementById("alert-filter-badges");
+    if (!box) return [];
+    return Array.from(box.querySelectorAll(".alert-filter-badge, .badge.filter-badge, [data-alert-route]"));
+  }
+
+  function setHidden(badge, hidden) {
+    if (badge.classList.contains("trafic-hidden-by-stop") !== hidden) {
+      badge.classList.toggle("trafic-hidden-by-stop", hidden);
+    }
+  }
+
+  function showOnlyGlobalPlusServed(badges, served) {
+    badges.forEach((b) => {
+      const code = normCode(b.dataset.alertRoute || b.getAttribute("data-alert-route") || b.textContent);
+      const keep = isGlobal(b) || served.has(code) || isSelected(b);
+      setHidden(b, !keep);
+    });
+  }
+
+  function showAll(badges) {
+    badges.forEach((b) => setHidden(b, false));
+  }
+
+  function refreshStopAlertBadges() {
+    if (applyingFilter) return;
+    applyingFilter = true;
+    try {
+      const badges = getAlertBadges();
+      if (!badges.length) return;
+
+      if (!inStopView()) {
+        forceShowAllInactive = false;
+        lastStopLabel = "";
+        showAll(badges);
+        return;
+      }
+
+      const stopLabel = `${(document.getElementById("selected-stop-title")?.textContent || "").trim()}::${(document.getElementById("selected-stop-subtitle")?.textContent || "").trim()}`;
+      if (stopLabel !== lastStopLabel) {
+        lastStopLabel = stopLabel;
+        forceShowAllInactive = false;
+      }
+
+      const served = getServedRoutes();
+      if (forceShowAllInactive) {
+        showAll(badges);
+      } else {
+        showOnlyGlobalPlusServed(badges, served);
+      }
+    } finally {
+      applyingFilter = false;
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!inStopView()) return;
+    const badge = event.target.closest("#alert-filter-badges .alert-filter-badge, #alert-filter-badges .badge.filter-badge, #alert-filter-badges [data-alert-route]");
+    if (!badge) return;
+
+    const badges = getAlertBadges();
+    const hadSelectedBefore = badges.some((b) => isSelected(b));
+    const clickedCode = normCode(badge.dataset.alertRoute || badge.getAttribute("data-alert-route") || badge.textContent);
+    const served = getServedRoutes();
+    const clickedIsServed = served.has(clickedCode);
+
+    setTimeout(() => {
+      const currentBadges = getAlertBadges();
+      const anySelectedAfter = currentBadges.some((b) => isSelected(b));
+
+      if (!anySelectedAfter && hadSelectedBefore) {
+        forceShowAllInactive = true;
+        showAll(currentBadges);
+        return;
+      }
+
+      if (forceShowAllInactive) {
+        if (clickedIsServed) {
+          forceShowAllInactive = false;
+          showOnlyGlobalPlusServed(currentBadges, served);
+        } else {
+          showAll(currentBadges);
+        }
+        return;
+      }
+
+      showOnlyGlobalPlusServed(currentBadges, served);
+    }, 20);
+  }, true);
+
+  const targetBox = document.getElementById("alert-filter-badges") || document.getElementById("panel-trafic") || document.body;
+  const observer = new MutationObserver(() => {
+    if (!applyingFilter) {
+      refreshStopAlertBadges();
+    }
+  });
+  observer.observe(targetBox, { childList: true, subtree: true });
+
+  if (document.readyState !== "loading") {
+    refreshStopAlertBadges();
+  } else {
+    document.addEventListener("DOMContentLoaded", refreshStopAlertBadges);
+  }
 })();

@@ -20,7 +20,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="/logo.webp">
-    <link rel="stylesheet" href="/style.css?v=29">
+    <link rel="stylesheet" href="/style.css?v=v29">
 </head>
 <body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
     <div class="container">
@@ -321,16 +321,11 @@
                 </button>
             </div>
             <form id="gotify-feedback-form" class="fullscreen-modal-body gotify-form-body" onsubmit="submitGotifyFeedback(event)">
-                <div class="help-intro gotify-privacy-box">
-                    <p><strong>Zéro log personnel :</strong> aucune information personnelle, adresse IP ou donnée de navigation n'est enregistrée.</p>
-                    <p><strong>Pas de réponse garantie :</strong> n'attendez pas de réponse si vous ne laissez pas de moyen de contact.</p>
-                    <p>Le champ de contact ci-dessous est <strong>facultatif, mais pas recommandé</strong> pour préserver votre anonymat.</p>
-                </div>
                 <label for="gotify-message-input" class="gotify-field-label">Votre suggestion ou retour</label>
-                <textarea id="gotify-message-input" class="gotify-textarea" rows="4" required maxlength="2000" placeholder="Décrivez votre idée ou remarque…"></textarea>
+                <textarea id="gotify-message-input" class="gotify-textarea" rows="4" required maxlength="500" placeholder="Décrivez votre idée ou remarque…"></textarea>
 
                 <label for="gotify-contact-input" class="gotify-field-label">Contact (facultatif — non recommandé)</label>
-                <input type="text" id="gotify-contact-input" class="gotify-contact-input" maxlength="300" placeholder="Optionnel (ex: pseudo / lien) — aucune réponse garantie">
+                <input type="text" id="gotify-contact-input" class="gotify-contact-input" maxlength="60" placeholder="Optionnel (ex: pseudo / lien) — aucune réponse garantie">
 
                 <div id="gotify-status-msg" class="gotify-status-msg" aria-live="polite"></div>
 
@@ -338,10 +333,15 @@
                     <button type="button" class="btn-help-home" onclick="closeGotifyModal()">Annuler</button>
                     <button type="submit" id="gotify-submit-btn" class="btn-display gotify-submit-btn">Envoyer</button>
                 </div>
+
+                <div class="help-intro gotify-privacy-box">
+                    <p><strong>Zéro log</strong> • Aucune donnée perso enregistrée.</p>
+                    <p>Contact <strong>facultatif (déconseillé)</strong> • Pas de réponse garantie.</p>
+                </div>
             </form>
         </div>
     </div>
 
-    <script src="/script.js?v=29"></script>
+    <script src="/script.js?v=v29"></script>
 </body>
 </html>

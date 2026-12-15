@@ -1,6 +1,16 @@
-# Tisséo Nano
+# <img src="https://i.imgur.com/QHYgEPL.png" alt="Icône Tisséo Nano" width="32" align="absmiddle" /> Tisséo Nano
 
 Application web et PWA légère permettant de consulter en temps réel les prochains passages, le suivi des véhicules en direct et l'info-trafic du réseau **Tisséo** (Toulouse et sa région).
+
+## Aperçu
+
+| Accueil (Favoris & Récents) | Vue arrêt (Jean Jaurès) |
+| :---: | :---: |
+| ![Home avec favoris et récents](https://i.imgur.com/prsAhcW.png) | ![Vue arrêt Jean Jaurès](https://i.imgur.com/j0pBsy6.png) |
+
+| Suivi de bus en direct | Mode panneau (`/display`) |
+| :---: | :---: |
+| ![Vue tracking de bus](https://i.imgur.com/IyCMfcO.png) | ![Vue panneau](https://i.imgur.com/juhb5hD.png) |
 
 ## Fonctionnalités
 

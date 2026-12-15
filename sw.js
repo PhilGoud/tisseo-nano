@@ -9,23 +9,31 @@ function fetchWithTimeout(request, timeoutMs = 3500) {
 const CACHE_NAME = 'tisseo-nano-v29';
 const ASSETS = [
     '/',
-    '/style.css',
-    '/script.js',
+    '/style.css?v=v29',
+    '/script.js?v=v29',
     '/logo.webp',
     '/manifest.json'
 ];
 
-// Installation et mise en cache des fichiers statiques
 self.addEventListener('install', (event) => {
+    self.skipWaiting();
     event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => {
-            return cache.addAll(ASSETS);
-        })
+        caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
     );
 });
 
-// Stratégie "Network first" : on tente d'abord le réseau (pour avoir les bus en temps réel), 
-// sinon on se rabat sur le cache.
+self.addEventListener('activate', (event) => {
+    event.waitUntil(
+        caches.keys().then((keys) =>
+            Promise.all(
+                keys
+                    .filter((key) => key.startsWith('tisseo-nano-') && key !== CACHE_NAME)
+                    .map((key) => caches.delete(key))
+            )
+        ).then(() => self.clients.claim())
+    );
+});
+
 self.addEventListener('fetch', (event) => {
     event.respondWith(
         fetchWithTimeout(event.request, event.request.mode === 'navigate' ? 3500 : 5000)
