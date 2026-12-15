@@ -10,6 +10,12 @@ const MAX_FAVORITES = 6;
 let visibleSchedulesLimit = INITIAL_SCHEDULES_LIMIT;
 const STORAGE_KEY = 'tisseo_nano_state_v1';
 
+function prefersReducedMotion() {
+    return typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function getSavedState() {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -243,15 +249,15 @@ function parseRouteFiltersParam(linesParam) {
 function renderStopBadges(routes, interactive = false) {
     if (!Array.isArray(routes) || routes.length === 0) return '';
     return `<span class="stop-badges">` +
-        routes.map(r => {
+        routes.map((r, i) => {
             const label = r.route_short_name || '';
             const bg = r.route_color ? `#${r.route_color}` : '#e36c0a';
             const fg = r.route_text_color ? `#${r.route_text_color}` : '#ffffff';
             if (interactive) {
                 const safeLabel = label.replace(/'/g, "\\'");
-                return `<span class="badge filter-badge" data-route="${label}" onclick="toggleRouteFilter('${safeLabel}')" style="background-color: ${bg}; color: ${fg};" title="Filtrer la ligne ${label}">${label}</span>`;
+                return `<span class="badge filter-badge" style="--stagger-idx:${i}; background-color: ${bg}; color: ${fg};" data-route="${label}" onclick="toggleRouteFilter('${safeLabel}')" title="Filtrer la ligne ${label}">${label}</span>`;
             }
-            return `<span class="badge" style="background-color: ${bg}; color: ${fg};">${label}</span>`;
+            return `<span class="badge" style="--stagger-idx:${i}; background-color: ${bg}; color: ${fg};">${label}</span>`;
         }).join('') +
         `</span>`;
 }
@@ -506,6 +512,12 @@ function updateQuaiButtonsUI() {
         btn.setAttribute('aria-label', titleText);
         btn.dataset.quaiMode = selectedQuaiMode;
         btn.classList.toggle('is-active', selectedQuaiMode !== 'all');
+        const svg = btn.querySelector('svg');
+        if (svg && !prefersReducedMotion()) {
+            svg.style.transform = selectedQuaiMode === 'q0'
+                ? 'translateX(1px)'
+                : (selectedQuaiMode === 'q1' ? 'translateX(-1px)' : 'scale(1)');
+        }
     });
 }
 
@@ -623,7 +635,14 @@ function applyRouteFilter() {
                 if (match && totalMatching < MAX_VISIBLE_SCHEDULES) {
                     totalMatching++;
                     if (visibleCount < limit) {
+                        const wasHidden = card.style.display === 'none';
                         card.style.display = '';
+                        card.style.setProperty('--stagger-idx', String(Math.min(visibleCount, 10)));
+                        if (wasHidden && !prefersReducedMotion()) {
+                            card.style.animation = 'none';
+                            void card.offsetHeight;
+                            card.style.animation = '';
+                        }
                         visibleCount++;
                     } else {
                         card.style.display = 'none';
@@ -638,7 +657,7 @@ function applyRouteFilter() {
                 if (!emptyMsg) {
                     emptyMsg = document.createElement('div');
                     emptyMsg.className = 'filter-empty-card';
-                    emptyMsg.style.cssText = 'text-align: center; color: var(--text-muted); padding: 28px 16px; background: rgba(255,255,255,0.04); border-radius: 16px;';
+                    emptyMsg.style.cssText = 'text-align: center; color: var(--text-muted); padding: 28px 16px; background: rgba(255,255,255,0.04); border-radius: 16px; animation: fadeIn 0.2s ease-out;';
                     emptyMsg.textContent = 'Aucun passage prévu pour cette sélection.';
                     listContainer.appendChild(emptyMsg);
                 }
@@ -879,14 +898,14 @@ function renderAlertFilterBadges() {
 
     const hasFilter = selectedAlertFilters.size > 0;
     badgesContainer.innerHTML = `<span class="stop-badges">` +
-        routes.map(r => {
+        routes.map((r, i) => {
             const safeName = r.route_name.replace(/'/g, "\\'");
             const countSuffix = r.count > 1 ? `<span class="badge-count">${r.count}</span>` : '';
             let stateClass = '';
             if (hasFilter) {
                 stateClass = selectedAlertFilters.has(r.route_name) ? ' is-selected' : ' is-dimmed';
             }
-            return `<span class="badge filter-badge alert-filter-badge${stateClass}" data-alert-route="${r.route_name}" onclick="toggleAlertFilter('${safeName}')" style="background-color: #${r.route_color}; color: #${r.route_text_color};" title="Filtrer les infos ${r.route_name}">${r.route_name}${countSuffix}</span>`;
+            return `<span class="badge filter-badge alert-filter-badge${stateClass}" style="--stagger-idx:${i}; background-color: #${r.route_color}; color: #${r.route_text_color};" data-alert-route="${r.route_name}" onclick="toggleAlertFilter('${safeName}')" title="Filtrer les infos ${r.route_name}">${r.route_name}${countSuffix}</span>`;
         }).join('') +
         `</span>`;
 }
@@ -909,7 +928,7 @@ function renderAlerts(alertsToRender) {
     if (alertsToRender.length === 0) {
         const isFiltering = selectedAlertFilters.size > 0;
         const message = isFiltering ? "Aucune info-trafic pour cette sélection." : "Aucune alerte en cours sur le réseau.";
-        alertsDiv.innerHTML = `<p style="color: var(--text-muted);">${message}</p>`;
+        alertsDiv.innerHTML = `<p style="color: var(--text-muted); animation: fadeIn 0.2s ease-out;">${message}</p>`;
         return;
     }
 
@@ -918,7 +937,7 @@ function renderAlerts(alertsToRender) {
         const textColor = `#${alert.route_text_color}`;
         const alertIdx = alert._idx !== undefined ? alert._idx : i;
         return `
-            <details data-alert-idx="${alertIdx}">
+            <details style="--stagger-idx:${i};" data-alert-idx="${alertIdx}">
                 <summary>
                     <div>
                         <span class="badge" style="background-color: ${bgColor}; color: ${textColor};">${alert.route_name}</span>
@@ -942,6 +961,21 @@ function getFilteredAlertsList() {
     });
 }
 
+function setFloatingAlertsVisibility(visible) {
+    const floatingBtn = document.getElementById('btn-floating-alerts');
+    if (!floatingBtn) return;
+    if (visible) {
+        floatingBtn.style.display = 'inline-flex';
+        if (!prefersReducedMotion()) {
+            floatingBtn.style.animation = 'none';
+            void floatingBtn.offsetHeight;
+            floatingBtn.style.animation = '';
+        }
+    } else {
+        floatingBtn.style.display = 'none';
+    }
+}
+
 function updateDisplayAlertsUI(filteredAlerts) {
     const tickerEl = document.getElementById('display-alerts-ticker');
     const trackEl = document.getElementById('display-alerts-ticker-track');
@@ -951,12 +985,18 @@ function updateDisplayAlertsUI(filteredAlerts) {
     if (filteredAlerts.length === 0) {
         tickerEl.style.display = 'none';
         trackEl.innerHTML = '';
-        floatingBtn.style.display = 'inline-flex';
+        setFloatingAlertsVisibility(true);
         return;
     }
 
-    floatingBtn.style.display = 'none';
+    setFloatingAlertsVisibility(false);
+    const wasHidden = tickerEl.style.display === 'none';
     tickerEl.style.display = 'flex';
+    if (wasHidden && !prefersReducedMotion()) {
+        tickerEl.style.animation = 'none';
+        void tickerEl.offsetHeight;
+        tickerEl.style.animation = '';
+    }
 
     const itemsHtml = filteredAlerts.map((alert, i) => {
         const alertIdx = alert._idx !== undefined ? alert._idx : i;
@@ -981,7 +1021,6 @@ function updateDisplayAlertsUI(filteredAlerts) {
 }
 
 window.openDisplayAlertItem = function(alertIdx) {
-
     window.openDisplayAlertsDrawer();
 
     const target = document.querySelector(`#alerts-container details[data-alert-idx="${alertIdx}"]`);
@@ -991,7 +1030,7 @@ window.openDisplayAlertItem = function(alertIdx) {
         void target.offsetWidth;
         target.classList.add('is-highlighted');
         setTimeout(() => {
-            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
         }, 80);
     }
 };
@@ -1005,7 +1044,7 @@ window.filterAlerts = function() {
 window.scrollToTrafficAlert = function(alertIdx) {
     const traficPanel = document.getElementById('panel-trafic');
     if (traficPanel) {
-        traficPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        traficPanel.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     }
     if (alertIdx !== undefined && alertIdx !== null) {
         const target = document.querySelector(`#alerts-container details[data-alert-idx="${alertIdx}"]`);
@@ -1014,7 +1053,7 @@ window.scrollToTrafficAlert = function(alertIdx) {
             target.classList.remove('is-highlighted');
             void target.offsetWidth;
             target.classList.add('is-highlighted');
-            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
         }
     }
 };
@@ -1035,7 +1074,6 @@ function renderHomeQuaiBadgeHtml(kind, idx, quaiVal, hasTwoQuais) {
     const sym = getQuaiSymbol(mode);
     return `<span class="home-quai-pill${activeCls}" title="Sens / Quai (${sym})" aria-hidden="true">${renderQuaiIconSvg(mode)}</span>`;
 }
-
 
 window.clearRecentStops = function(event) {
     if (event) {
@@ -1060,6 +1098,10 @@ window.clearRecentStops = function(event) {
     if (currentFilteredStopId) return;
 
     const clearBtn = event && event.currentTarget ? event.currentTarget : document.querySelector('.home-clear-recents-btn');
+    if (clearBtn) {
+        clearBtn.classList.add('is-clearing');
+    }
+
     const sectionBlock = clearBtn ? clearBtn.closest('.home-section-block') : null;
     if (!sectionBlock) {
         renderHomeScreen();
@@ -1083,7 +1125,6 @@ window.clearRecentStops = function(event) {
     });
 };
 
-
 function animateRemoveElement(el, onDone) {
     if (!el || !el.isConnected) {
         if (typeof onDone === 'function') onDone();
@@ -1091,6 +1132,11 @@ function animateRemoveElement(el, onDone) {
     }
     if (el.dataset.removing === '1') return;
     el.dataset.removing = '1';
+
+    if (prefersReducedMotion()) {
+        if (typeof onDone === 'function') onDone();
+        return;
+    }
 
     const startHeight = el.getBoundingClientRect().height;
     el.style.boxSizing = 'border-box';
@@ -1127,6 +1173,42 @@ function animateRemoveElement(el, onDone) {
     setTimeout(finish, 280);
 }
 
+function animateCloseModal(modalEl, afterHide) {
+    if (!modalEl) {
+        if (typeof afterHide === 'function') afterHide();
+        return;
+    }
+    if (modalEl.style.display === 'none' || !modalEl.style.display) {
+        if (typeof afterHide === 'function') afterHide();
+        return;
+    }
+    if (prefersReducedMotion()) {
+        modalEl.style.display = 'none';
+        if (typeof afterHide === 'function') afterHide();
+        return;
+    }
+    if (modalEl.dataset.closing === '1') return;
+    modalEl.dataset.closing = '1';
+    modalEl.classList.add('is-closing');
+
+    let done = false;
+    const finish = () => {
+        if (done) return;
+        done = true;
+        modalEl.classList.remove('is-closing');
+        modalEl.style.display = 'none';
+        delete modalEl.dataset.closing;
+        if (typeof afterHide === 'function') afterHide();
+    };
+
+    modalEl.addEventListener('animationend', (ev) => {
+        if (ev.target === modalEl) {
+            finish();
+        }
+    });
+    setTimeout(finish, 220);
+}
+
 function renderHomeScreen() {
     const container = document.getElementById('stop-schedule-container');
     if (!container) return;
@@ -1157,7 +1239,7 @@ function renderHomeScreen() {
             const hasTwoQuais = Array.isArray(savedQuaisCache[fav.stop_id]) && savedQuaisCache[fav.stop_id].length === 2;
             const previewDomId = `preview-fav-${idx}`;
             html += `
-                <div class="home-stop-card" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeFavQuai}')">
+                <div class="home-stop-card" style="--stagger-idx:${idx};" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeFavQuai}')">
                     <div class="home-card-top">
                         <div class="home-card-heading">
                             <span class="home-card-title">${fav.stop_name}</span>
@@ -1217,7 +1299,7 @@ function renderHomeScreen() {
             const hasTwoQuais = Array.isArray(savedQuaisRec[rec.stop_id]) && savedQuaisRec[rec.stop_id].length === 2;
             const previewDomId = `preview-rec-${idx}`;
             html += `
-                <div class="home-stop-card" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeRecQuai}')">
+                <div class="home-stop-card" style="--stagger-idx:${idx};" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeRecQuai}')">
                     <div class="home-card-top">
                         <div class="home-card-heading">
                             <span class="home-card-title">${rec.stop_name}</span>
@@ -1256,6 +1338,21 @@ function renderHomeScreen() {
 
     container.innerHTML = html;
     refreshHomePreviews();
+}
+
+function setPreviewTextSmooth(el, htmlStr) {
+    if (!el) return;
+    if (el.innerHTML === htmlStr) return;
+    if (prefersReducedMotion()) {
+        el.innerHTML = htmlStr;
+        return;
+    }
+    el.classList.add('is-updating');
+    setTimeout(() => {
+        if (!el.isConnected) return;
+        el.innerHTML = htmlStr;
+        el.classList.remove('is-updating');
+    }, 110);
 }
 
 async function refreshHomePreviews() {
@@ -1380,14 +1477,14 @@ async function refreshHomePreviews() {
     visibleRecents.forEach((rec, idx) => {
         const el = document.getElementById(`preview-rec-${idx}`);
         if (el) {
-            el.innerHTML = formatPreviewHtml(schedulesByStop.get(rec.stop_id) || [], rec.lines, rec.quai, rec.stop_id);
+            setPreviewTextSmooth(el, formatPreviewHtml(schedulesByStop.get(rec.stop_id) || [], rec.lines, rec.quai, rec.stop_id));
         }
     });
 
     favorites.forEach((fav, idx) => {
         const el = document.getElementById(`preview-fav-${idx}`);
         if (el) {
-            el.innerHTML = formatPreviewHtml(schedulesByStop.get(fav.stop_id) || [], fav.lines, fav.quai, fav.stop_id);
+            setPreviewTextSmooth(el, formatPreviewHtml(schedulesByStop.get(fav.stop_id) || [], fav.lines, fav.quai, fav.stop_id));
         }
     });
 }
@@ -1468,7 +1565,11 @@ function formatNearbyDistance(distanceKm) {
 }
 
 window.openNearbyModal = function() {
-    document.getElementById('nearby-modal').style.display = 'block';
+    const modal = document.getElementById('nearby-modal');
+    if (!modal) return;
+    modal.classList.remove('is-closing');
+    delete modal.dataset.closing;
+    modal.style.display = 'block';
     const resultsDiv = document.getElementById('nearby-results');
     resultsDiv.innerHTML = `
         <div class="nearby-status">
@@ -1509,13 +1610,13 @@ window.openNearbyModal = function() {
             }
 
             let html = '';
-            nearest.forEach(s => {
+            nearest.forEach((s, i) => {
                 const safeName = s.stop_name.replace(/'/g, "\'");
                 const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0
                     ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>`
                     : '';
                 html += `
-                    <div class="nearby-item" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')">
+                    <div class="nearby-item" style="--stagger-idx:${i};" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')">
                         <div class="nearby-item-main">
                             <span class="nearby-name">${s.stop_name}</span>
                             ${badgesHtml}
@@ -1541,12 +1642,13 @@ window.openNearbyModal = function() {
 
 window.closeNearbyModal = function() {
     const modal = document.getElementById('nearby-modal');
-    if (modal) modal.style.display = 'none';
-    const input = document.getElementById('stop-search-input');
-    if (input && input.value.trim() === '' && currentFilteredStopId) {
-        const searchBox = document.getElementById('stop-search-box');
-        if (searchBox) searchBox.style.display = 'none';
-    }
+    animateCloseModal(modal, () => {
+        const input = document.getElementById('stop-search-input');
+        if (input && input.value.trim() === '' && currentFilteredStopId) {
+            const searchBox = document.getElementById('stop-search-box');
+            if (searchBox) searchBox.style.display = 'none';
+        }
+    });
 };
 
 window.selectNearbyStop = function(stopId, stopName) {
@@ -1557,6 +1659,8 @@ window.selectNearbyStop = function(stopId, stopName) {
 window.openHelpModal = function() {
     const modal = document.getElementById('help-modal');
     if (!modal) return;
+    modal.classList.remove('is-closing');
+    delete modal.dataset.closing;
     modal.style.display = 'block';
     const body = modal.querySelector('.fullscreen-modal-body');
     if (body) body.scrollTop = 0;
@@ -1564,7 +1668,7 @@ window.openHelpModal = function() {
 
 window.closeHelpModal = function() {
     const modal = document.getElementById('help-modal');
-    if (modal) modal.style.display = 'none';
+    animateCloseModal(modal);
 };
 
 window.onclick = function(event) {
@@ -1634,7 +1738,14 @@ function showStopViewHeader(stopName, commune = '') {
     }
     if (titleEl) titleEl.textContent = stopName;
     if (subtitleEl) subtitleEl.textContent = commune || '';
-    if (topHeader) topHeader.style.display = 'flex';
+    if (topHeader) {
+        topHeader.style.display = 'flex';
+        if (!prefersReducedMotion()) {
+            topHeader.style.animation = 'none';
+            void topHeader.offsetHeight;
+            topHeader.style.animation = '';
+        }
+    }
     if (panelSearch) {
         panelSearch.classList.remove('is-empty');
         panelSearch.classList.add('has-selected-stop');
@@ -1725,7 +1836,14 @@ window.clearStopSelection = function() {
         panelSearch.classList.remove('has-selected-stop');
         panelSearch.classList.add('is-empty');
     }
-    if (brandWrap) brandWrap.style.display = 'flex';
+    if (brandWrap) {
+        brandWrap.style.display = 'flex';
+        if (!prefersReducedMotion()) {
+            brandWrap.style.animation = 'none';
+            void brandWrap.offsetHeight;
+            brandWrap.style.animation = '';
+        }
+    }
     if (searchBox) searchBox.style.display = 'flex';
     if (input) input.value = '';
     updateSearchInputActions(false);
@@ -1764,9 +1882,10 @@ window.searchStops = async function() {
         }
 
         list.innerHTML = '';
-        stops.forEach(s => {
+        stops.forEach((s, i) => {
             const li = document.createElement('li');
             li.className = 'stop-result-item';
+            li.style.setProperty('--stagger-idx', String(Math.min(i, 8)));
             const communeHtml = s.commune ? `<span class="stop-result-commune">${s.commune}</span>` : '';
             li.innerHTML = `
                 <div class="stop-result-main">
@@ -1784,7 +1903,7 @@ window.searchStops = async function() {
 
 function renderIndexDepartureCards(schedules) {
     let html = `<div class="departures-cards-list">`;
-    schedules.forEach(s => {
+    schedules.forEach((s, i) => {
         const delayHtml = renderDelayBadge(s.delay);
         const waitInfo = formatWaitSubtitle(s);
         const safeDest = s.last_stop_name.replace(/'/g, "\\'");
@@ -1792,7 +1911,7 @@ function renderIndexDepartureCards(schedules) {
         const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
 
         html += `
-            <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+            <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" style="--stagger-idx:${Math.min(i, 10)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
                 <span class="badge dep-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
                 <div class="dep-card-main">
                     <div class="dep-card-dest">${s.last_stop_name}</div>
@@ -2050,7 +2169,7 @@ async function fetchSchedulesDisplay() {
             : schedules;
 
         container.innerHTML = '';
-        visibleSchedules.forEach(s => {
+        visibleSchedules.forEach((s, i) => {
             const delayHtml = renderDelayBadge(s.delay);
             const waitInfo = formatWaitSubtitle(s);
             const safeDest = s.last_stop_name.replace(/'/g, "\\'");
@@ -2059,7 +2178,7 @@ async function fetchSchedulesDisplay() {
             const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
 
             container.innerHTML += `
-                <div class="board-card" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                <div class="board-card" style="--stagger-idx:${Math.min(i, 12)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
                     <div class="board-card-left">
                         <span class="badge board-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
                         <div class="board-card-info">
@@ -2312,7 +2431,12 @@ function injectTimelineModal() {
 
 window.openTimeline = async function(tripId, route, color, text, dest) {
     currentTripId = tripId;
-    document.getElementById('timeline-modal').style.display = 'block';
+    const modal = document.getElementById('timeline-modal');
+    if (modal) {
+        modal.classList.remove('is-closing');
+        delete modal.dataset.closing;
+        modal.style.display = 'block';
+    }
 
     const badgeWrap = document.getElementById('timeline-line-badge-wrap');
     if (badgeWrap) {
@@ -2349,10 +2473,10 @@ window.openTimeline = async function(tripId, route, color, text, dest) {
 
 window.closeTimelineModal = function() {
     const modal = document.getElementById('timeline-modal');
-    if (modal) modal.style.display = 'none';
     clearInterval(timelineInterval);
     clearInterval(timelineSyncInterval);
     currentTripId = null;
+    animateCloseModal(modal);
 };
 
 function renderTimelineDelayPill(delaySeconds) {
@@ -2398,7 +2522,7 @@ async function renderTimelineData() {
                 const realTime = s.arrival_time + (s.delay || 0);
                 const isLast = i === stops.length - 1;
                 html += `
-                    <div class="tl-stop${isLast ? ' is-terminus' : ''}" id="tl-stop-${i}" data-time="${realTime}" data-raw-time="${s.arrival_time}" data-delay="${s.delay || 0}">
+                    <div class="tl-stop${isLast ? ' is-terminus' : ''}" style="--stagger-idx:${Math.min(i, 12)};" id="tl-stop-${i}" data-time="${realTime}" data-raw-time="${s.arrival_time}" data-delay="${s.delay || 0}">
                         <div class="tl-info">
                             <div class="tl-name">${s.stop_name}</div>
                             <div class="tl-time" id="tl-time-${i}"></div>
@@ -2563,7 +2687,7 @@ function updateBusPosition() {
             const scrollArea = document.getElementById('timeline-scroll-area');
             const targetScroll = busY - (scrollArea.offsetHeight / 2);
             scrollArea.onscroll = null;
-            scrollArea.style.scrollBehavior = 'smooth';
+            scrollArea.style.scrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
             scrollArea.scrollTop = Math.max(0, targetScroll);
 
             setTimeout(() => {
