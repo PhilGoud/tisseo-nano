@@ -23,6 +23,9 @@ services:
       - NEARBY_STOPS_LIMIT=5
       - SEARCH_LIMIT=20
       - SCHEDULES_LIMIT=150
+      # Paramètres Gotify (suggestions / retours sans log perso)
+      - GOTIFY_URL=https://gotify.goud.so
+      - GOTIFY_TOKEN=gtfya.9u--iISOhRrHORk6ZVnFOIO_8e-po94zxMXvF2tolvk
     volumes:
       - ./data:/app/data
       - ./templates:/app/templates:ro

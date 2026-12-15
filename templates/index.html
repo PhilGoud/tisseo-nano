@@ -13,16 +13,16 @@
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
     <!-- PWA & Icônes -->
-    <link rel="icon" href="/logo.png">
+    <link rel="icon" href="/logo.webp">
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#1b1642">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="apple-touch-icon" href="/logo.png">
+    <link rel="apple-touch-icon" href="/logo.webp">
     <link rel="stylesheet" href="/style.css?v=28">
 </head>
-<body data-page="index" data-server-updated-at="{{ server_updated_at }}">
+<body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
     <div class="container">
         <!-- Panneau d'Info-Trafic -->
         <div class="panel panel-trafic" id="panel-trafic">
@@ -85,10 +85,29 @@
                 </div>
             </div>
 
+            <!-- Barre supérieure accueil (sans fond) : Gotify à gauche, partage natif à droite -->
+            <div id="home-top-utility-bar" class="home-top-utility-bar">
+                <button type="button" id="btn-home-gotify" class="home-utility-icon-btn" onclick="openGotifyModal()" title="Envoyer une suggestion (Gotify)" aria-label="Envoyer une suggestion" style="display: none;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                </button>
+                <span class="home-utility-spacer" aria-hidden="true"></span>
+                <button type="button" id="btn-home-share" class="home-utility-icon-btn" onclick="shareAppNative()" title="Partager l'application" aria-label="Partager l'application">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="18" cy="5" r="3"></circle>
+                        <circle cx="6" cy="12" r="3"></circle>
+                        <circle cx="18" cy="19" r="3"></circle>
+                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                    </svg>
+                </button>
+            </div>
+
             <!-- Identité visuelle sur l'écran d'accueil -->
             <div id="empty-state-brand" class="empty-state-brand">
                 <div class="empty-state-logo-wrap">
-                    <img src="/logo.png" alt="Tisséo Nano" class="empty-state-logo">
+                    <img src="/logo.webp" alt="Tisséo Nano" class="empty-state-logo">
                 </div>
                 <h1 class="home-app-title">Tisséo Nano</h1>
                 <p class="home-app-subtitle">Horaires et trafic en temps réel</p>
@@ -281,6 +300,45 @@
                     </div>
                 </details>
             </div>
+        </div>
+    </div>
+
+        <!-- Modale envoi suggestion Gotify -->
+    <div id="gotify-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="gotify-modal-title">
+        <div class="modal-content gotify-modal-content">
+            <div class="fullscreen-modal-header">
+                <div class="fullscreen-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    <h3 id="gotify-modal-title">Envoyer une suggestion</h3>
+                </div>
+                <button type="button" class="fullscreen-modal-close" onclick="closeGotifyModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <form id="gotify-feedback-form" class="fullscreen-modal-body gotify-form-body" onsubmit="submitGotifyFeedback(event)">
+                <div class="help-intro gotify-privacy-box">
+                    <p><strong>Zéro log personnel :</strong> aucune information personnelle, adresse IP ou donnée de navigation n'est enregistrée.</p>
+                    <p><strong>Pas de réponse garantie :</strong> n'attendez pas de réponse si vous ne laissez pas de moyen de contact.</p>
+                    <p>Le champ de contact ci-dessous est <strong>facultatif, mais pas recommandé</strong> pour préserver votre anonymat.</p>
+                </div>
+                <label for="gotify-message-input" class="gotify-field-label">Votre suggestion ou retour</label>
+                <textarea id="gotify-message-input" class="gotify-textarea" rows="4" required maxlength="2000" placeholder="Décrivez votre idée ou remarque…"></textarea>
+
+                <label for="gotify-contact-input" class="gotify-field-label">Contact (facultatif — non recommandé)</label>
+                <input type="text" id="gotify-contact-input" class="gotify-contact-input" maxlength="300" placeholder="Optionnel (ex: pseudo / lien) — aucune réponse garantie">
+
+                <div id="gotify-status-msg" class="gotify-status-msg" aria-live="polite"></div>
+
+                <div class="gotify-actions-row">
+                    <button type="button" class="btn-help-home" onclick="closeGotifyModal()">Annuler</button>
+                    <button type="submit" id="gotify-submit-btn" class="btn-display gotify-submit-btn">Envoyer</button>
+                </div>
+            </form>
         </div>
     </div>
 

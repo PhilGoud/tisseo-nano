@@ -1,3 +1,7 @@
+import json
+import os
+import urllib.parse
+import urllib.request
 from urllib.parse import quote as _url_quote
 import re
 import os
@@ -534,6 +538,10 @@ def _build_commune_resolver():
     return resolve
 
 def load_static_data():
+    set_startup_progress(35, "Ingestion GTFS en cours...")
+    global DATA_READY
+    DATA_READY = False
+    set_startup_progress(35, "Chargement des données GTFS...")
     with sqlite3.connect(DB_FILE) as conn:
         cur = conn.cursor()
         cur.execute("SELECT count(*) FROM stops_info")
@@ -992,9 +1000,37 @@ def add_server_timestamp_header(response):
 
 # --- ROUTES HTML ---
 
+
+STARTUP_PROGRESS = 15
+STARTUP_STAGE = "Initialisation du serveur..."
+DATA_READY = False
+
+def set_startup_progress(pct, stage=None):
+    global STARTUP_PROGRESS, STARTUP_STAGE, DATA_READY
+    STARTUP_PROGRESS = max(0, min(100, int(pct)))
+    if stage:
+        STARTUP_STAGE = stage
+    if STARTUP_PROGRESS >= 100:
+        DATA_READY = True
+
+def is_data_ready():
+    return bool(DATA_READY)
+
+
+@app.route("/api/status")
+def api_status():
+    ready = is_data_ready()
+    pct = 100 if ready else max(15, min(92, STARTUP_PROGRESS))
+    return jsonify({
+        "ready": ready,
+        "progress": pct,
+        "stage": "Données prêtes" if ready else STARTUP_STAGE,
+        "updated_at": get_server_updated_at()
+    })
+
 @app.route('/')
 def index():
-    return render_template('index.html', server_updated_at=get_server_updated_at())
+    return render_template('index.html', server_updated_at=get_server_updated_at(), data_ready=is_data_ready(), gotify_enabled=GOTIFY_VALID)
 
 @app.route('/display/<path:stop_id>')
 def display_stop(stop_id):
@@ -1350,3 +1386,133 @@ def get_stop_schedules(stop_id):
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8000, debug=FLASK_DEBUG)
+
+
+@app.route("/api/feedback", methods=["POST"])
+def api_feedback():
+    gotify_url = (os.environ.get("GOTIFY_URL") or "").strip().rstrip("/")
+    gotify_token = (os.environ.get("GOTIFY_TOKEN") or "").strip()
+    if not gotify_url or not gotify_token:
+        return jsonify({"ok": False, "error": "Gotify non configuré"}), 503
+
+    data = request.get_json(silent=True) or {}
+    message_text = (data.get("message") or "").strip()
+    contact_text = (data.get("contact") or "").strip()
+    if not message_text:
+        return jsonify({"ok": False, "error": "Message vide"}), 400
+
+    title = "Tisséo Nano — Suggestion / Retour"
+    body = message_text[:2000]
+    if contact_text:
+        body += f"\n\n--- Contact facultatif ---\n{contact_text[:300]}"
+
+    try:
+        req = urllib.request.Request(
+            f"{gotify_url}/message?token={urllib.parse.quote(gotify_token)}",
+            data=json.dumps({
+                "title": title,
+                "message": body,
+                "priority": 4
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            status = resp.getcode()
+        return jsonify({"ok": 200 <= status < 300})
+    except Exception:
+        return jsonify({"ok": False, "error": "Échec de l'envoi Gotify"}), 502
+
+
+GOTIFY_VALID = False
+
+def check_gotify_config():
+    global GOTIFY_VALID
+    gotify_url = (os.environ.get("GOTIFY_URL") or "").strip().rstrip("/")
+    gotify_token = (os.environ.get("GOTIFY_TOKEN") or "").strip()
+    if not gotify_url or not gotify_token:
+        GOTIFY_VALID = False
+        print("ℹ Gotify non configuré : bouton masqué.", flush=True)
+        return False
+    try:
+        req = urllib.request.Request(f"{gotify_url}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            ok = 200 <= resp.getcode() < 300
+    except Exception:
+        ok = False
+    GOTIFY_VALID = ok
+    if ok:
+        print("✔ Configuration Gotify validée au démarrage.", flush=True)
+    else:
+        print("⚠ Serveur Gotify inaccessible au démarrage : bouton désactivé.", flush=True)
+    return GOTIFY_VALID
+
+check_gotify_config()
+
+
+MINIFIED_ASSET_CACHE = {}
+
+def _minify_css_text(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+    src = re.sub(r"\s+", " ", src)
+    src = re.sub(r"\s*([{}:;,>+~])\s*", r"\1", src)
+    return src.replace(";}", "}").strip()
+
+def _minify_js_text(src: str) -> str:
+    # Supprime les lignes de commentaire // hors URLs simples et compresse les espaces superflus
+    lines = []
+    for line in src.splitlines():
+        s = line.strip()
+        if not s or s.startswith("//"):
+            continue
+        lines.append(s)
+    out = " ".join(lines)
+    out = re.sub(r"\s*([=()+\-*/<>!&|?:;,{}])\s*", r"\1", out)
+    return out.strip()
+
+def _minify_html_text(src: str) -> str:
+    src = re.sub(r"<!--[\s\S]*?-->", "", src)
+    src = re.sub(r">\s+<", "><", src)
+    return re.sub(r"\s{2,}", " ", src).strip()
+
+def optimize_startup_assets():
+    base_dir = pathlib.Path(__file__).resolve().parent
+    # 1. Conversion images en WebP
+    try:
+        from PIL import Image
+        for folder in (base_dir, base_dir / "templates", base_dir / "static"):
+            if not folder.exists():
+                continue
+            for img_path in folder.rglob("*"):
+                if img_path.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+                    webp_path = img_path.with_suffix(".webp")
+                    try:
+                        with Image.open(img_path) as im:
+                            im.convert("RGBA").save(webp_path, "WEBP", quality=82, method=6)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    # 2. Minification JS / CSS / HTML en cache mémoire
+    for folder in (base_dir, base_dir / "templates", base_dir / "static"):
+        if not folder.exists():
+            continue
+        for f in folder.rglob("*"):
+            if not f.is_file() or any(part in {".git", "__pycache__", "data"} for part in f.parts):
+                continue
+            ext = f.suffix.lower()
+            if ext not in {".js", ".css", ".html"}:
+                continue
+            try:
+                raw = f.read_text(encoding="utf-8")
+                if ext == ".css":
+                    MINIFIED_ASSET_CACHE[str(f)] = _minify_css_text(raw)
+                elif ext == ".js":
+                    MINIFIED_ASSET_CACHE[str(f)] = _minify_js_text(raw)
+                elif ext == ".html":
+                    MINIFIED_ASSET_CACHE[str(f)] = _minify_html_text(raw)
+            except Exception:
+                pass
+
+optimize_startup_assets()

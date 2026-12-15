@@ -607,7 +607,7 @@ function applyRouteFilter() {
                 const filterMode = selectedRouteFilters.get(route);
                 let match = false;
 
-                if (activeQuaiId && cardStopId && cardStopId !== activeQuaiId) {
+                if (activeQuaiId && cardStopId !== activeQuaiId) {
                     card.style.display = 'none';
                     return;
                 }
@@ -722,6 +722,12 @@ function applyRouteFilter() {
     }
 }
 
+
+function sortSchedulesByRealArrival(schedules) {
+    if (!Array.isArray(schedules)) return [];
+    return schedules.slice().sort((a, b) => getRealArrivalTimestamp(a) - getRealArrivalTimestamp(b));
+}
+
 function getRealArrivalTimestamp(s) {
     return (s.arrival_time || 0) + (s.delay || 0);
 }
@@ -734,11 +740,11 @@ function isImminent(realTimestamp) {
 function formatWaitSubtitle(s) {
     const realTs = getRealArrivalTimestamp(s);
     const diffSec = realTs - (Date.now() / 1000);
-    const mins = Math.max(0, Math.round(diffSec / 60));
-    if (diffSec >= -60 && diffSec < 120) {
+    if (diffSec >= -60 && diffSec < 60) {
         return { text: 'Approche imminente', imminent: true };
     }
-    if (mins <= 20) {
+    const mins = Math.max(1, Math.round(diffSec / 60));
+    if (mins <= 59) {
         return { text: `Dans ${mins} min`, imminent: false };
     }
     return {
@@ -820,6 +826,258 @@ function formatServerUpdatedLabel() {
     const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
     const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
     return `Mis à jour le ${dateStr} à ${timeStr}`;
+}
+
+
+// ==========================================
+// --- MOTEUR DE DIFF INTELLIGENT & ANIMATIONS ---
+// ==========================================
+
+const lastRenderedHashes = {
+    indexSchedules: null,
+    displaySchedules: null,
+    alerts: null,
+    timeline: null
+};
+
+function computeScheduleItemKey(s) {
+    return [
+        s.trip_id || '',
+        s.route_name || '',
+        s.stop_id || '',
+        s.direction_id || '',
+        s.arrival_time || 0
+    ].join('|');
+}
+
+function computeScheduleItemPayload(s) {
+    const mins = Math.round((s.delay || 0) / 60);
+    const waitInfo = formatWaitSubtitle(s);
+    return JSON.stringify({
+        t: s.arrival_time || 0,
+        d: mins > 0 ? mins : 0,
+        dest: s.last_stop_name || '',
+        sub: waitInfo.text,
+        imm: !!waitInfo.imminent
+    });
+}
+
+function computeSchedulesListSignature(schedules) {
+    if (!Array.isArray(schedules) || schedules.length === 0) return 'empty';
+    return schedules.map(s => `${computeScheduleItemKey(s)}::${computeScheduleItemPayload(s)}`).join('||');
+}
+
+function triggerElementAnimation(el, animName, durationMs = 340) {
+    if (!el || prefersReducedMotion()) return;
+    el.style.animation = 'none';
+    void el.offsetHeight;
+    el.style.animation = `${animName} ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    setTimeout(() => {
+        if (el && el.isConnected && el.style.animation && el.style.animation.includes(animName)) {
+            el.style.animation = '';
+        }
+    }, durationMs + 60);
+}
+
+function patchDepartureCardElement(cardEl, s, isBoard = false) {
+    if (!cardEl || !s) return;
+    const delayHtml = renderDelayBadge(s.delay);
+    const waitInfo = formatWaitSubtitle(s);
+    const timeStr = formatTime(s.arrival_time);
+
+    const prevTime = cardEl.dataset.prevTime;
+    const prevDelay = cardEl.dataset.prevDelay;
+    const prevImminent = cardEl.dataset.prevImminent;
+    const nextDelayMins = String(Math.round((s.delay || 0) / 60) > 0 ? Math.round((s.delay || 0) / 60) : 0);
+    const nextTimeStr = String(s.arrival_time || 0);
+    const nextImmStr = String(!!waitInfo.imminent);
+
+    cardEl.classList.toggle('is-imminent', !!waitInfo.imminent);
+    cardEl.dataset.dir = s.direction_id || '';
+    cardEl.dataset.dest = s.last_stop_name || '';
+    if (!isBoard) {
+        cardEl.dataset.stopId = s.stop_id || '';
+    }
+
+    const badgeEl = cardEl.querySelector(isBoard ? '.board-card-badge' : '.dep-card-badge');
+    if (badgeEl) {
+        badgeEl.classList.toggle('badge-imminent', !!waitInfo.imminent);
+    }
+
+    const destEl = cardEl.querySelector(isBoard ? '.board-card-dest' : '.dep-card-dest');
+    if (destEl && destEl.textContent !== s.last_stop_name) {
+        destEl.textContent = s.last_stop_name;
+    }
+
+    const subEl = cardEl.querySelector(isBoard ? '.board-card-sub' : '.dep-card-sub');
+    if (subEl && subEl.textContent !== waitInfo.text) {
+        subEl.textContent = waitInfo.text;
+    }
+    if (subEl) {
+        subEl.classList.toggle('is-imminent', !!waitInfo.imminent);
+    }
+
+    const timeEl = cardEl.querySelector(isBoard ? '.board-card-time' : '.dep-card-time');
+    if (timeEl && timeEl.textContent !== timeStr) {
+        timeEl.textContent = timeStr;
+        if (prevTime !== undefined && prevTime !== nextTimeStr) {
+            triggerElementAnimation(timeEl, 'valueUpdatePop', 260);
+        }
+    }
+
+    if (isBoard) {
+        const slotEl = cardEl.querySelector('.board-status-slot');
+        const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
+        if (slotEl) {
+            const oldPill = slotEl.querySelector('.delay-pill');
+            const oldHtml = slotEl.innerHTML;
+            if (oldHtml !== statusHtml) {
+                slotEl.innerHTML = statusHtml;
+                const newPill = slotEl.querySelector('.delay-pill');
+                if (newPill && (!oldPill || prevDelay !== nextDelayMins)) {
+                    triggerElementAnimation(newPill, 'delayPopIn', 320);
+                }
+            }
+        }
+    } else {
+        const rightEl = cardEl.querySelector('.dep-card-right');
+        if (rightEl) {
+            const existingPill = rightEl.querySelector('.delay-pill');
+            if (!delayHtml) {
+                if (existingPill) existingPill.remove();
+            } else if (!existingPill) {
+                rightEl.insertAdjacentHTML('beforeend', delayHtml);
+                const addedPill = rightEl.querySelector('.delay-pill');
+                triggerElementAnimation(addedPill, 'delayPopIn', 320);
+            } else if (prevDelay !== nextDelayMins) {
+                existingPill.outerHTML = delayHtml;
+                const updatedPill = rightEl.querySelector('.delay-pill');
+                triggerElementAnimation(updatedPill, 'delayPopIn', 320);
+            }
+        }
+    }
+
+    if (prevImminent !== undefined && prevImminent !== nextImmStr && waitInfo.imminent) {
+        triggerElementAnimation(cardEl, 'busPassedFlash', 450);
+    }
+
+    cardEl.dataset.prevTime = nextTimeStr;
+    cardEl.dataset.prevDelay = nextDelayMins;
+    cardEl.dataset.prevImminent = nextImmStr;
+}
+
+function smartSyncDepartureCards(listEl, schedules, isBoard = false) {
+    if (!listEl || !Array.isArray(schedules) || schedules.length === 0) return false;
+    const cardSelector = isBoard ? '.board-card' : '.departure-card';
+    const existingCards = Array.from(listEl.querySelectorAll(cardSelector));
+    if (existingCards.length === 0) return false;
+
+    const existingByKey = new Map();
+    existingCards.forEach(el => {
+        const k = el.dataset.cardKey;
+        if (k) existingByKey.set(k, el);
+    });
+
+    const nextKeys = schedules.slice(0, MAX_VISIBLE_SCHEDULES).map(computeScheduleItemKey);
+    const prevKeys = existingCards.map(el => el.dataset.cardKey || '');
+
+    const departedKeys = prevKeys.filter(k => k && !nextKeys.includes(k));
+    const hasDeparted = departedKeys.length > 0 && nextKeys.some(k => existingByKey.has(k));
+
+    if (!hasDeparted) {
+        let allMatched = true;
+        schedules.slice(0, MAX_VISIBLE_SCHEDULES).forEach(s => {
+            const k = computeScheduleItemKey(s);
+            const el = existingByKey.get(k);
+            if (!el) {
+                allMatched = false;
+                return;
+            }
+            patchDepartureCardElement(el, s, isBoard);
+        });
+        return allMatched;
+    }
+
+    departedKeys.forEach(k => {
+        const goneEl = existingByKey.get(k);
+        if (goneEl && !prefersReducedMotion()) {
+            goneEl.classList.add('is-departing');
+        }
+    });
+
+    const applyReorder = () => {
+        const fragment = document.createDocumentFragment();
+        const visibleSlice = schedules.slice(0, MAX_VISIBLE_SCHEDULES);
+        visibleSlice.forEach((s, idx) => {
+            const k = computeScheduleItemKey(s);
+            let cardEl = existingByKey.get(k);
+            if (cardEl) {
+                cardEl.classList.remove('is-departing');
+                cardEl.style.animation = 'none';
+                cardEl.style.setProperty('--stagger-idx', String(Math.min(idx, 10)));
+                patchDepartureCardElement(cardEl, s, isBoard);
+                if (!prefersReducedMotion()) {
+                    triggerElementAnimation(cardEl, 'cardShiftUp', 280);
+                }
+                fragment.appendChild(cardEl);
+            } else {
+                const temp = document.createElement('div');
+                const delayHtml = renderDelayBadge(s.delay);
+                const waitInfo = formatWaitSubtitle(s);
+                const safeDest = s.last_stop_name.replace(/'/g, "\\'");
+                const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
+                const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
+                const safeStopId = (s.stop_id || '').replace(/"/g, '&quot;');
+                if (isBoard) {
+                    const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
+                    temp.innerHTML = `
+                        <div class="board-card" data-card-key="${k.replace(/"/g, '&quot;')}" style="--stagger-idx:${Math.min(idx, 12)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                            <div class="board-card-left">
+                                <span class="badge board-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
+                                <div class="board-card-info">
+                                    <div class="board-card-dest">${s.last_stop_name}</div>
+                                    <div class="board-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                                </div>
+                            </div>
+                            <div class="board-card-right">
+                                <span class="board-card-time">${formatTime(s.arrival_time)}</span>
+                                <div class="board-status-slot">${statusHtml}</div>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    temp.innerHTML = `
+                        <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" data-card-key="${k.replace(/"/g, '&quot;')}" style="--stagger-idx:${Math.min(idx, 10)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${safeStopId}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                            <span class="badge dep-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
+                            <div class="dep-card-main">
+                                <div class="dep-card-dest">${s.last_stop_name}</div>
+                                <div class="dep-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                            </div>
+                            <div class="dep-card-right">
+                                <span class="dep-card-time">${formatTime(s.arrival_time)}</span>
+                                ${delayHtml}
+                            </div>
+                        </div>
+                    `;
+                }
+                cardEl = temp.firstElementChild;
+                cardEl.dataset.prevTime = String(s.arrival_time || 0);
+                cardEl.dataset.prevDelay = String(Math.round((s.delay || 0) / 60) > 0 ? Math.round((s.delay || 0) / 60) : 0);
+                cardEl.dataset.prevImminent = String(!!waitInfo.imminent);
+                fragment.appendChild(cardEl);
+            }
+        });
+        listEl.innerHTML = '';
+        listEl.appendChild(fragment);
+        applyRouteFilter();
+    };
+
+    if (prefersReducedMotion()) {
+        applyReorder();
+    } else {
+        setTimeout(applyReorder, 210);
+    }
+    return true;
 }
 
 function updateAllServerFooters() {
@@ -923,6 +1181,11 @@ window.toggleAlertFilter = function(routeName) {
 function renderAlerts(alertsToRender) {
     const alertsDiv = document.getElementById('alerts-container');
     if (!alertsDiv) return;
+    const alertsSig = JSON.stringify((alertsToRender || []).map(a => [a._idx, a.route_name, a.header, a.description]));
+    if (lastRenderedHashes.alerts === alertsSig && alertsDiv.children.length > 0) {
+        return;
+    }
+    lastRenderedHashes.alerts = alertsSig;
     alertsDiv.innerHTML = '';
     
     if (alertsToRender.length === 0) {
@@ -1732,6 +1995,7 @@ function showStopViewHeader(stopName, commune = '') {
     const brandWrap = document.getElementById('empty-state-brand');
 
     if (brandWrap) brandWrap.style.display = 'none';
+    updateHomeUtilityBarVisibility();
     if (searchBox) {
         searchBox.style.display = 'none';
         searchBox.classList.remove('is-reopening');
@@ -1838,6 +2102,7 @@ window.clearStopSelection = function() {
     }
     if (brandWrap) {
         brandWrap.style.display = 'flex';
+        updateHomeUtilityBarVisibility();
         if (!prefersReducedMotion()) {
             brandWrap.style.animation = 'none';
             void brandWrap.offsetHeight;
@@ -1910,8 +2175,10 @@ function renderIndexDepartureCards(schedules) {
         const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
         const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
 
+        const cardKey = `${s.trip_id || ''}|${s.route_name || ''}|${s.stop_id || ''}|${s.direction_id || ''}|${s.arrival_time || 0}`;
+        const delayMinsAttr = Math.round((s.delay || 0) / 60) > 0 ? Math.round((s.delay || 0) / 60) : 0;
         html += `
-            <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" style="--stagger-idx:${Math.min(i, 10)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+            <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" data-card-key="${cardKey.replace(/"/g, '&quot;')}" data-prev-time="${s.arrival_time || 0}" data-prev-delay="${delayMinsAttr}" data-prev-imminent="${!!waitInfo.imminent}" style="--stagger-idx:${Math.min(i, 10)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
                 <span class="badge dep-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
                 <div class="dep-card-main">
                     <div class="dep-card-dest">${s.last_stop_name}</div>
@@ -1986,7 +2253,7 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
             const subtitleEl = document.getElementById('selected-stop-subtitle');
             if (subtitleEl) subtitleEl.textContent = decodeURIComponent(rawCommune);
         }
-        const schedules = await res.json();
+        const schedules = sortSchedulesByRealArrival(await res.json());
         syncRouteDirections(stopRoutes, schedules);
 
         currentStopRouteNames = new Set(
@@ -2028,7 +2295,7 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
                             <line x1="9.2" y1="17.6" x2="16.2" y2="17.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
                             <line x1="23.2" y1="17.6" x2="26.8" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
                         </g>
-                        <rect x="2.2" y="20.1" width="27.6" height="1.7" fill="#1b264f"></rect>
+                        
                     </svg>
                 </a>
             </div>
@@ -2064,19 +2331,29 @@ async function refreshActiveIndexSchedules() {
         const res = await fetch(`/api/stop_schedules/${currentFilteredStopId}`);
         syncServerUpdatedAt(res);
         syncStopQuaisFromHeader(res);
-        const schedules = await res.json();
+        const schedules = sortSchedulesByRealArrival(await res.json());
         syncRouteDirections(null, schedules);
 
         const listEl = document.querySelector('#stop-schedule-container .departures-cards-list');
         if (!listEl || schedules.length === 0) return;
 
-        const wrapper = document.createElement('div');
-        wrapper.innerHTML = renderIndexDepartureCards(schedules);
-        const newList = wrapper.querySelector('.departures-cards-list');
-        if (newList) {
-            listEl.replaceWith(newList);
-            applyRouteFilter();
+        const sig = `${currentFilteredStopId}::${computeSchedulesListSignature(schedules)}`;
+        if (lastRenderedHashes.indexSchedules === sig) {
+            updateAllServerFooters();
+            return;
         }
+
+        const handled = smartSyncDepartureCards(listEl, schedules, false);
+        if (!handled) {
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = renderIndexDepartureCards(schedules);
+            const newList = wrapper.querySelector('.departures-cards-list');
+            if (newList) {
+                listEl.replaceWith(newList);
+                applyRouteFilter();
+            }
+        }
+        lastRenderedHashes.indexSchedules = sig;
         updateAllServerFooters();
     } catch (e) {
         // Silencieux en arrière-plan
@@ -2116,8 +2393,125 @@ async function initDashboard() {
         window.selectStop(stopParam, stopNameParam || `Arrêt ${stopParam}`, true);
     } else if (!currentFilteredStopId) {
         renderHomeScreen();
+        updateHomeUtilityBarVisibility();
     }
 }
+
+
+// ==========================================
+// --- PARTAGE NATIF & GOTIFY (ACCUEIL UNIQUEMENT) ---
+// ==========================================
+
+function isGotifyConfigured() {
+    if (!document.body || !document.body.dataset) return false;
+    return document.body.dataset.gotifyEnabled === '1';
+}
+
+function updateHomeUtilityBarVisibility() {
+    const bar = document.getElementById('home-top-utility-bar');
+    if (!bar) return;
+    const isHome = !currentFilteredStopId && document.body.dataset.page === 'index';
+    bar.style.display = isHome ? 'flex' : 'none';
+
+    const gotifyBtn = document.getElementById('btn-home-gotify');
+    if (gotifyBtn) {
+        gotifyBtn.style.display = (isHome && isGotifyConfigured()) ? 'inline-flex' : 'none';
+    }
+}
+
+window.shareAppNative = async function() {
+    const shareData = {
+        title: 'Tisséo Nano — Horaires en Temps Réel',
+        text: 'Consulte les horaires et l’info-trafic Tisséo en temps réel.',
+        url: window.location.origin + '/'
+    };
+    if (navigator.share) {
+        try {
+            await navigator.share(shareData);
+            return;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+        }
+    }
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(shareData.url);
+        }
+    } catch (e) {}
+};
+
+window.openGotifyModal = function() {
+    if (!isGotifyConfigured()) return;
+    const modal = document.getElementById('gotify-modal');
+    if (!modal) return;
+    modal.classList.remove('is-closing');
+    delete modal.dataset.closing;
+    modal.style.display = 'block';
+    const statusEl = document.getElementById('gotify-status-msg');
+    if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.className = 'gotify-status-msg';
+    }
+    const msgEl = document.getElementById('gotify-message-input');
+    if (msgEl) msgEl.focus();
+};
+
+window.closeGotifyModal = function() {
+    const modal = document.getElementById('gotify-modal');
+    animateCloseModal(modal);
+};
+
+window.submitGotifyFeedback = async function(event) {
+    if (event) event.preventDefault();
+    if (!isGotifyConfigured()) return;
+
+    const msgEl = document.getElementById('gotify-message-input');
+    const contactEl = document.getElementById('gotify-contact-input');
+    const statusEl = document.getElementById('gotify-status-msg');
+    const submitBtn = document.getElementById('gotify-submit-btn');
+
+    const message = (msgEl ? msgEl.value : '').trim();
+    const contact = (contactEl ? contactEl.value : '').trim();
+    if (!message) return;
+
+    if (submitBtn) submitBtn.disabled = true;
+    if (statusEl) {
+        statusEl.textContent = 'Envoi en cours…';
+        statusEl.className = 'gotify-status-msg';
+    }
+
+    try {
+        const res = await fetch('/api/feedback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message, contact })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+            if (msgEl) msgEl.value = '';
+            if (contactEl) contactEl.value = '';
+            if (statusEl) {
+                statusEl.textContent = 'Message envoyé (aucune info perso enregistrée).';
+                statusEl.className = 'gotify-status-msg is-ok';
+            }
+            setTimeout(() => { window.closeGotifyModal(); }, 950);
+        } else {
+            if (statusEl) {
+                statusEl.textContent = data.error || "Impossible d'envoyer le message.";
+                statusEl.className = 'gotify-status-msg is-error';
+            }
+        }
+    } catch (e) {
+        if (statusEl) {
+            statusEl.textContent = "Erreur réseau lors de l'envoi.";
+            statusEl.className = 'gotify-status-msg is-error';
+        }
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
+};
+
+
 
 function initIndex() {
     initDashboard();
@@ -2146,7 +2540,7 @@ async function fetchSchedulesDisplay() {
         const res = await fetch(`/api/stop_schedules/${stopId}`);
         syncServerUpdatedAt(res);
         syncStopQuaisFromHeader(res);
-        const schedules = await res.json();
+        const schedules = sortSchedulesByRealArrival(await res.json());
         syncRouteDirections(null, schedules);
         updateAllServerFooters();
         const container = document.getElementById('schedules-body');
@@ -2168,32 +2562,43 @@ async function fetchSchedulesDisplay() {
             ? schedules.filter(s => (s.stop_id || '').trim() === activeQuaiId)
             : schedules;
 
-        container.innerHTML = '';
-        visibleSchedules.forEach((s, i) => {
-            const delayHtml = renderDelayBadge(s.delay);
-            const waitInfo = formatWaitSubtitle(s);
-            const safeDest = s.last_stop_name.replace(/'/g, "\\'");
-            const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
-            const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
-            const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
+        const dispSig = `${stopId}::${activeQuaiId || 'all'}::${computeSchedulesListSignature(visibleSchedules)}`;
+        if (lastRenderedHashes.displaySchedules === dispSig && container.querySelector('.board-card')) {
+            applyRouteFilter();
+        } else if (container.querySelector('.board-card') && smartSyncDepartureCards(container, visibleSchedules, true)) {
+            lastRenderedHashes.displaySchedules = dispSig;
+            applyRouteFilter();
+        } else {
+            container.innerHTML = '';
+            visibleSchedules.forEach((s, i) => {
+                const delayHtml = renderDelayBadge(s.delay);
+                const waitInfo = formatWaitSubtitle(s);
+                const safeDest = s.last_stop_name.replace(/'/g, "\\'");
+                const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
+                const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
+                const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
+                const cardKey = `${s.trip_id || ''}|${s.route_name || ''}|${s.stop_id || ''}|${s.direction_id || ''}|${s.arrival_time || 0}`;
+                const delayMinsAttr = Math.round((s.delay || 0) / 60) > 0 ? Math.round((s.delay || 0) / 60) : 0;
 
-            container.innerHTML += `
-                <div class="board-card" style="--stagger-idx:${Math.min(i, 12)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
-                    <div class="board-card-left">
-                        <span class="badge board-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
-                        <div class="board-card-info">
-                            <div class="board-card-dest">${s.last_stop_name}</div>
-                            <div class="board-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                container.innerHTML += `
+                    <div class="board-card" data-card-key="${cardKey.replace(/"/g, '&quot;')}" data-prev-time="${s.arrival_time || 0}" data-prev-delay="${delayMinsAttr}" data-prev-imminent="${!!waitInfo.imminent}" style="--stagger-idx:${Math.min(i, 12)};" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                        <div class="board-card-left">
+                            <span class="badge board-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
+                            <div class="board-card-info">
+                                <div class="board-card-dest">${s.last_stop_name}</div>
+                                <div class="board-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                            </div>
+                        </div>
+                        <div class="board-card-right">
+                            <span class="board-card-time">${formatTime(s.arrival_time)}</span>
+                            <div class="board-status-slot">${statusHtml}</div>
                         </div>
                     </div>
-                    <div class="board-card-right">
-                        <span class="board-card-time">${formatTime(s.arrival_time)}</span>
-                        <div class="board-status-slot">${statusHtml}</div>
-                    </div>
-                </div>
-            `;
-        });
-        applyRouteFilter();
+                `;
+            });
+            lastRenderedHashes.displaySchedules = dispSig;
+            applyRouteFilter();
+        }
     } catch (e) { console.error("Erreur de rafraîchissement panneau", e); }
 }
 

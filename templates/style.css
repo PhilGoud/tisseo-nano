@@ -901,7 +901,7 @@ input[type="text"]:focus {
     display: block;
     width: 50px;
     height: 38px;
-    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.42));
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
     transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), filter 0.18s ease;
 }
 
@@ -2678,4 +2678,181 @@ details.is-highlighted {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
+}
+
+/* --- ANIMATIONS DE DIFF INTELLIGENT (RETARD, PASSAGE DE BUS, MISE A JOUR) --- */
+@keyframes delayPopIn {
+    0% {
+        opacity: 0.25;
+        transform: scale(0.72);
+    }
+    60% {
+        opacity: 1;
+        transform: scale(1.16);
+    }
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes valueUpdatePop {
+    0% {
+        transform: scale(0.92);
+        color: #ff8fa3;
+    }
+    60% {
+        transform: scale(1.06);
+        color: #ffffff;
+    }
+    100% {
+        transform: scale(1);
+    }
+}
+
+@keyframes cardShiftUp {
+    from {
+        opacity: 0.65;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes busPassedFlash {
+    0% {
+        box-shadow: 0 0 0 3px rgba(255, 107, 147, 0.85), 0 8px 22px rgba(230, 57, 103, 0.35);
+    }
+    100% {
+        box-shadow: 0 8px 22px rgba(230, 57, 103, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+}
+
+.departure-card.is-departing,
+.board-card.is-departing {
+    opacity: 0;
+    transform: translateX(18px) scale(0.97);
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* --- LIGNE SUPÉRIEURE ACCUEIL (SANS FOND : GOTIFY GAUCHE / PARTAGE DROITE) --- */
+.home-top-utility-bar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    padding: 0 2px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.home-utility-spacer {
+    flex: 1;
+}
+
+.home-utility-icon-btn {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 0.18s ease, transform 0.14s ease, background-color 0.18s ease;
+}
+
+.home-utility-icon-btn:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.08);
+    transform: translateY(-1px);
+}
+
+.home-utility-icon-btn:active {
+    transform: scale(0.92);
+}
+
+/* --- MODALE GOTIFY --- */
+.gotify-modal-content {
+    margin: 24px auto;
+    padding: 0;
+    width: 92%;
+    max-width: 520px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.gotify-form-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.gotify-field-label {
+    font-size: 0.85em;
+    font-weight: 700;
+    color: #e4e1f5;
+    margin-top: 4px;
+}
+
+.gotify-textarea {
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 14px;
+    font-family: inherit;
+    font-size: 0.94em;
+    background: rgba(255, 255, 255, 0.09);
+    color: #ffffff;
+    resize: vertical;
+    min-height: 96px;
+    outline: none;
+}
+
+.gotify-textarea:focus {
+    border-color: rgba(243, 83, 125, 0.8);
+    background: rgba(255, 255, 255, 0.13);
+}
+
+.gotify-contact-input {
+    border-radius: 14px !important;
+    padding: 11px 14px !important;
+}
+
+.gotify-status-msg {
+    min-height: 20px;
+    font-size: 0.86em;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.gotify-status-msg.is-ok {
+    color: #4ade80;
+}
+
+.gotify-status-msg.is-error {
+    color: #ff8fa3;
+}
+
+.gotify-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.gotify-submit-btn {
+    width: auto;
+    max-width: none;
+    padding: 10px 20px;
 }
