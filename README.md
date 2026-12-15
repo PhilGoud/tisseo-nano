@@ -4,15 +4,12 @@ Application web et PWA légère permettant de consulter en temps réel les proch
 
 ## Fonctionnalités
 
-* **Prochains passages en temps réel** : recherche d'arrêt par nom ou géolocalisation, filtrage interactif par ligne, indicateur d'arrivée imminente (`< 2 min`) et affichage des retards.
-
-* **Suivi de bus en direct** : timeline dynamique de la course avec position estimée du véhicule et recentrage automatique.
-
-* **Info-Trafic** : filtrage par badges de lignes (automatique selon l'arrêt sélectionné) et bandeau défilant en mode panneau.
-
-* **Mode Panneau (`/display/<stop_id>`)** : affichage plein écran pensé pour les écrans dédiés, avec conservation des lignes filtrées dans l'URL.
-
-* **PWA** : installable sur mobile et desktop avec mise en cache des ressources statiques.
+- **Prochains passages en temps réel** : recherche d'arrêt par nom ou géolocalisation, filtrage interactif par ligne, indicateur d'arrivée imminente (`< 1 min` / `< 2 min`) et affichage des retards avec tri réel.
+- **Suivi de bus en direct** : timeline dynamique de la course avec position estimée du véhicule et recentrage automatique.
+- **Info-Trafic** : filtrage par badges de lignes (automatique selon l'arrêt sélectionné) et bandeau défilant en mode panneau.
+- **Mode Panneau (`/display/<stop_id>`)** : affichage plein écran pensé pour les écrans dédiés, avec indication du quai et conservation des lignes filtrées dans l'URL.
+- **Partage & Retours (Gotify)** : partage rapide d'un arrêt ou d'une vue et envoi de retours/suggestions vers un serveur **Gotify** lorsqu'il est configuré.
+- **PWA** : installable sur mobile et desktop avec mise en cache des ressources statiques.
 
 ## Démarrage rapide
 
@@ -39,6 +36,9 @@ services:
       - NEARBY_STOPS_LIMIT=5
       - SEARCH_LIMIT=20
       - SCHEDULES_LIMIT=150
+      # Optionnel : retours utilisateurs via Gotify
+      - GOTIFY_URL=https://gotify.exemple.fr
+      - GOTIFY_TOKEN=votre_token_application_gotify
     volumes:
       - ./data:/app/data
     tmpfs:
@@ -51,6 +51,17 @@ Puis démarre le conteneur :
 docker compose up -d
 ```
 
+### Configuration Gotify (optionnelle)
+
+Pour activer l'envoi de retours/suggestions depuis l'application vers un serveur **Gotify** :
+
+1. Crée une application dédiée dans ton interface Gotify et récupère son token.
+2. Renseigne les deux variables d'environnement dans `docker-compose.yml` (ou via `docker run`) :
+   - `GOTIFY_URL` : l'URL de base de ton instance Gotify (ex. `https://gotify.exemple.fr`).
+   - `GOTIFY_TOKEN` : le token de l'application Gotify.
+
+Au démarrage, l'application vérifie la configuration Gotify : si les variables sont absentes ou que le serveur est inaccessible, le bouton de retour reste masqué/désactivé sans bloquer le démarrage de l'application.
+
 ### Via Docker CLI (`docker run`)
 
 ```bash
@@ -59,6 +70,8 @@ docker run -d \
   --restart unless-stopped \
   -p 2015:8000 \
   -e TZ=Europe/Paris \
+  -e GOTIFY_URL=https://gotify.exemple.fr \
+  -e GOTIFY_TOKEN=votre_token_application_gotify \
   -v ./data:/app/data \
   philgoud/tisseo-nano:latest
 ```
@@ -98,10 +111,7 @@ Puis ajoute la ligne suivante dans la crontab (`sudo crontab -e` si Docker néce
 
 ## Mentions & Confidentialité
 
-* Réalisé par **Phil_Goud** — Contact : [goud.so](https://goud.so)
-
-* Projet personnel et indépendant basé sur les API publiques open data.
-
-* **Tisséo** est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce projet n'est pas lié à cette entreprise.
-
-* Aucune donnée personnelle n'est collectée ni conservée lors de la visite.
+- Réalisé par **Phil_Goud** — Contact : [goud.so](https://goud.so)
+- Projet personnel et indépendant basé sur les API publiques open data.
+- **Tisséo** est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce projet n'est pas lié à cette entreprise.
+- Aucune donnée personnelle n'est collectée ni conservée lors de la visite.

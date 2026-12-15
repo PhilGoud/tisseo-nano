@@ -1,5 +1,6 @@
 import json
 import os
+import pathlib
 import urllib.parse
 import urllib.request
 from urllib.parse import quote as _url_quote
@@ -14,7 +15,7 @@ import logging
 import csv
 import math
 from collections import defaultdict, Counter
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, render_template, request, send_from_directory, send_file
 import unicodedata
 
 def remove_accents(input_str):
@@ -1516,3 +1517,15 @@ def optimize_startup_assets():
                 pass
 
 optimize_startup_assets()
+
+
+@app.route("/logo.webp")
+def serve_logo_webp():
+    base_dir = pathlib.Path(__file__).resolve().parent
+    for cand in (base_dir / "logo.webp", base_dir / "templates" / "logo.webp", base_dir / "static" / "logo.webp"):
+        if cand.exists():
+            return send_file(str(cand), mimetype="image/webp")
+    for cand in (base_dir / "logo.png", base_dir / "templates" / "logo.png", base_dir / "static" / "logo.png"):
+        if cand.exists():
+            return send_file(str(cand), mimetype="image/png")
+    return ("Not found", 404)
