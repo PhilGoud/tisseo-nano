@@ -19,46 +19,72 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="/logo.png">
-    <link rel="stylesheet" href="/style.css?v=26">
+    <link rel="stylesheet" href="/style.css?v=27">
 </head>
-<body data-page="display" data-stop-id="{{ stop_id }}">
-    <!-- Bandeau défilant Info-Trafic (affiché si alertes filtrées > 0) -->
-    <div id="display-alerts-ticker" class="alerts-ticker" style="display: none;" role="region" aria-label="Info-Trafic en cours">
-        <div class="alerts-ticker-icon" title="Info-Trafic">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-            </svg>
-        </div>
-        <div class="alerts-ticker-viewport">
-            <div id="display-alerts-ticker-track" class="alerts-ticker-track"></div>
-        </div>
-    </div>
-
+<body data-page="display" data-server-updated-at="{{ server_updated_at }}" data-stop-id="{{ stop_id }}" data-stop-name="{{ stop_name }}" class="display-page">
     <div class="board">
-        <div class="header">
-            <h1>{{ stop_name }}</h1>
-            <div class="header-right">
-                <div id="display-stop-badges"></div>
-                <div class="clock" id="live-clock">--:--:--</div>
+        <!-- En-tête dégradé rose Tisséo pleine largeur -->
+        <div class="header display-top-header">
+            <div class="display-header-left">
+                <a href="/?stop_id={{ stop_id }}&amp;stop_name={{ stop_name | urlencode }}" id="display-back-link" class="btn-header-circle" title="Retour à la vue mobile" aria-label="Retour à la vue mobile">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="19" y1="12" x2="5" y2="12"></line>
+                        <polyline points="12 19 5 12 12 5"></polyline>
+                    </svg>
+                </a>
+                <div class="display-title-block">
+                    <h1>{{ stop_name }}</h1>
+                    <span class="display-subtitle">Panneau des départs en temps réel</span>
+                </div>
+            </div>
+
+            <div class="display-header-center" id="display-stop-badges"></div>
+
+            <div class="display-header-right">
+                <div class="display-clock-pill">
+                    <span class="clock" id="live-clock">--:--:--</span>
+                </div>
             </div>
         </div>
 
-        <div class="table-wrapper">
-            <table class="board-table">
-                <thead>
-                    <tr>
-                        <th style="width: 15%;">Ligne</th>
-                        <th>Destination</th>
-                        <th style="width: 25%; text-align: right;">Départ</th>
-                    </tr>
-                </thead>
-                <tbody id="schedules-body">
-                    <tr><td colspan="3" style="text-align: center; color: #666;">Chargement des horaires...</td></tr>
-                </tbody>
-            </table>
+        <!-- Bandeau défilant Info-Trafic -->
+        <div id="display-alerts-ticker" class="alerts-ticker" style="display: none;" role="region" aria-label="Info-Trafic en cours">
+            <div class="alerts-ticker-icon" title="Info-Trafic">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+            </div>
+            <div class="alerts-ticker-viewport">
+                <div id="display-alerts-ticker-track" class="alerts-ticker-track"></div>
+            </div>
         </div>
+
+        <!-- En-têtes de colonnes & cartes de départs -->
+        <div class="board-body">
+            <div class="board-columns-head" aria-hidden="true">
+                <div class="board-col-left">
+                    <span>LIGNE</span>
+                    <span>DIRECTION</span>
+                </div>
+                <div class="board-col-right">
+                    <span>PROCHAIN PASSAGE</span>
+                    <span>STATUT</span>
+                </div>
+            </div>
+
+            <div id="schedules-body" class="board-cards-list">
+                <div class="skeleton-list">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                </div>
+            </div>
+        </div>
+
+        <div id="board-footer" class="board-footer">Données temps réel Tisséo • Prochains départs à {{ stop_name }}</div>
     </div>
 
     <!-- Panneau latéral Info-Trafic -->
@@ -96,6 +122,6 @@
         </svg>
     </button>
 
-    <script src="/script.js?v=26"></script>
+    <script src="/script.js?v=27"></script>
 </body>
 </html>

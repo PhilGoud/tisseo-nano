@@ -20,20 +20,22 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="/logo.png">
-    <link rel="stylesheet" href="/style.css?v=26">
+    <link rel="stylesheet" href="/style.css?v=27">
 </head>
-<body data-page="index">
+<body data-page="index" data-server-updated-at="{{ server_updated_at }}">
     <div class="container">
         <!-- Panneau d'Info-Trafic -->
-        <div class="panel panel-trafic">
-            <h2>
-                <svg class="section-header-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                    <line x1="12" y1="9" x2="12" y2="13"></line>
-                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                </svg>
-                <span>Info-Trafic</span>
-            </h2>
+        <div class="panel panel-trafic" id="panel-trafic">
+            <div class="panel-header-wrapper">
+                <h2>
+                    <svg class="section-header-icon" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                        <line x1="12" y1="9" x2="12" y2="13"></line>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                    <span>Info-Trafic</span>
+                </h2>
+            </div>
             <div id="alert-filter-badges" class="alert-filter-bar"></div>
             <div id="alerts-container">
                 <div class="skeleton-list">
@@ -44,39 +46,62 @@
             </div>
         </div>
 
-        <!-- Panneau de Recherche / Prochains passages -->
-        <div class="panel panel-search is-empty">
-            <div class="panel-header-wrapper">
-                <button type="button" id="btn-header-help" class="btn-header-help" onclick="openHelpModal()" style="display: none;" title="Aide et fonctionnement" aria-label="Aide et fonctionnement">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
-                </button>
-                <a href="/" class="panel-header-link">
-                    <h2>
-                        <svg class="section-header-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="12" cy="12" r="10"></circle>
-                            <polyline points="12 6 12 12 16 14"></polyline>
+        <!-- Panneau Principal : Accueil / Recherche / Prochains passages -->
+        <div class="panel panel-search is-empty" id="panel-search">
+            <!-- En-tête rose dégradé (affiché lorsqu'un arrêt est sélectionné) -->
+            <div class="panel-header-wrapper stop-top-header" id="stop-top-header" style="display: none;">
+                <div class="header-actions-left">
+                    <button type="button" class="btn-header-circle" onclick="clearStopSelection()" title="Retour à l'accueil" aria-label="Retour à l'accueil">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <line x1="19" y1="12" x2="5" y2="12"></line>
+                            <polyline points="12 19 5 12 12 5"></polyline>
                         </svg>
-                        <span>Prochains passages</span>
-                    </h2>
-                </a>
-                <button type="button" id="btn-header-search" class="btn-header-search" onclick="reopenStopSearch()" style="display: none;" title="Rechercher un autre arrêt" aria-label="Rechercher un autre arrêt">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="11" cy="11" r="8"></circle>
-                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                    </svg>
-                </button>
+                    </button>
+                    <button type="button" id="btn-header-help" class="btn-header-circle" onclick="openHelpModal()" title="Aide et fonctionnement" aria-label="Aide et fonctionnement">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                        </svg>
+                    </button>
+                </div>
+
+                <div class="stop-header-center">
+                    <h2 id="selected-stop-title" class="stop-header-title">Arrêt</h2>
+                    <span id="selected-stop-subtitle" class="stop-header-subtitle"></span>
+                </div>
+
+                <div class="header-actions-right">
+                    <button type="button" id="btn-header-fav" class="btn-header-circle btn-fav-toggle" onclick="toggleCurrentStopFavorite()" title="Ajouter aux favoris" aria-label="Ajouter aux favoris">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                        </svg>
+                    </button>
+                    <button type="button" id="btn-header-search" class="btn-header-circle" onclick="reopenStopSearch()" title="Rechercher un autre arrêt" aria-label="Rechercher un autre arrêt">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                    </button>
+                </div>
             </div>
 
-            <div id="empty-state-logo-wrap" class="empty-state-logo-wrap">
-                <img src="/logo.png" alt="Tisséo Nano" class="empty-state-logo">
+            <!-- Identité visuelle sur l'écran d'accueil -->
+            <div id="empty-state-brand" class="empty-state-brand">
+                <div class="empty-state-logo-wrap">
+                    <img src="/logo.png" alt="Tisséo Nano" class="empty-state-logo">
+                </div>
+                <h1 class="home-app-title">Tisséo Nano</h1>
+                <p class="home-app-subtitle">Horaires et trafic en temps réel</p>
             </div>
 
+            <!-- Barre de recherche -->
             <div class="filter-group" id="stop-search-box">
-                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt (ex: Morbihan)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
-                <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" style="display: none;" title="Arrêts à proximité" aria-label="Arrêts à proximité">
+                <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt (ex: Jean Jaurès)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
                         <circle cx="12" cy="10" r="3"></circle>
@@ -91,32 +116,10 @@
                 <ul id="stop-results" class="stop-list" style="display: none;"></ul>
             </div>
 
-            <div id="selected-stop-header" class="selected-stop-header" style="display: none;">
-                <h3 id="selected-stop-title" class="selected-stop-title"></h3>
-            </div>
-            
-            <div id="stop-schedule-container">
-                <div id="initial-search-prompt" class="initial-search-prompt">
-                    <button onclick="openNearbyModal()" class="btn-display">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                            <circle cx="12" cy="10" r="3"></circle>
-                        </svg>
-                        <span>Se localiser</span>
-                    </button>
-                    <p class="empty-state-hint">Sélectionnez un arrêt pour voir les bus à venir</p>
-                    <button type="button" class="btn-help-home" onclick="openHelpModal()">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="12" cy="12" r="10"></circle>
-                            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                        </svg>
-                        <span>Comment ça marche ?</span>
-                    </button>
-                </div>
-            </div>
+            <!-- Conteneur principal (Accueil avec Dernier arrêt + Favoris, ou Cartes d'horaires) -->
+            <div id="stop-schedule-container"></div>
         </div>
-    </div>   
+    </div>
 
     <!-- Modale de proximité -->
     <div id="nearby-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nearby-modal-title">
@@ -176,8 +179,8 @@
                     </summary>
                     <div class="details-content">
                         <p><strong>Recherche par nom :</strong> saisissez au moins 2 lettres dans le champ de recherche. La saisie tolère les accents et les abréviations courantes (<em>St</em>, <em>Av.</em>, <em>Bd</em>, <em>Ctre Cial</em>…). Les différents quais d'un même arrêt sont automatiquement regroupés et accompagnés des badges des lignes desservies.</p>
-                        <p><strong>Géolocalisation :</strong> appuyez sur <strong>« Se localiser »</strong> depuis l'accueil (ou sur l'icône épingle dans la barre de recherche) pour afficher les arrêts les plus proches de vous avec leur distance exacte. Votre position est utilisée uniquement le temps de la recherche et n'est jamais enregistrée.</p>
-                        <p><strong>Changer d'arrêt ou revenir à l'accueil :</strong> une fois un arrêt affiché, appuyez sur la <strong>loupe en haut à droite</strong> pour lancer une nouvelle recherche, ou touchez le bandeau rose <strong>« Prochains passages »</strong> pour réinitialiser la sélection et revenir à l'accueil.</p>
+                        <p><strong>Géolocalisation :</strong> appuyez sur <strong>« Se localiser »</strong> depuis l'accueil (ou sur l'icône épingle rose dans la barre de recherche) pour afficher les arrêts les plus proches de vous avec leur distance exacte. Votre position est traitée uniquement en local sur votre appareil et n'est jamais envoyée au serveur.</p>
+                        <p><strong>Changer d'arrêt ou revenir à l'accueil :</strong> une fois un arrêt affiché, appuyez sur la <strong>loupe en haut à droite</strong> pour lancer une nouvelle recherche, ou sur la <strong>flèche retour en haut à gauche</strong> pour revenir à l'accueil.</p>
                     </div>
                 </details>
 
@@ -195,21 +198,33 @@
                             <li><strong>3<sup>e</sup> clic (3x) :</strong> bascule vers la <strong>2<sup>e</sup> direction</strong> (<code>Ligne | → Destination 2</code>).</li>
                             <li><strong>4<sup>e</sup> clic (4x) :</strong> désactive le filtre sur cette ligne (ou dès le 2<sup>e</sup> clic si la ligne ne circule que dans un sens à cet arrêt).</li>
                         </ul>
-                        <p>Vous pouvez activer plusieurs lignes ou directions en même temps. Par défaut, les 8 prochains passages s'affichent ; utilisez le bouton <strong>« Voir plus »</strong> en bas du tableau pour charger les suivants.</p>
+                        <p>Vous pouvez activer plusieurs lignes ou directions en même temps. Par défaut, les 8 prochains passages s'affichent ; utilisez le bouton <strong>« Voir plus »</strong> en bas de la liste pour charger les suivants.</p>
                     </div>
                 </details>
 
                 <details class="help-accordion">
                     <summary>
                         <div>
-                            <span>3. Lire les horaires, retards et arrivées imminentes</span>
+                            <span>3. Dernier arrêt et Arrêts favoris</span>
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p>Les heures affichées à droite tiennent compte du trafic en temps réel :</p>
+                        <p><strong>Dernier arrêt :</strong> à chaque ouverture de l'application, l'écran d'accueil affiche en haut votre <strong>dernier arrêt consulté</strong> avec ses filtres de lignes/directions actifs et le temps d'attente des deux prochains passages.</p>
+                        <p><strong>Arrêts favoris :</strong> depuis un arrêt, appuyez sur l'<strong>étoile en haut à droite</strong> (ou sur l'étoile de la carte <em>Dernier arrêt</em>) pour épingler cette configuration exacte (arrêt + lignes et directions filtrées) dans vos favoris. Vous pouvez ainsi enregistrer séparément votre trajet <em>Aller</em> et votre trajet <em>Retour</em>.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>4. Lire les horaires, retards et arrivées imminentes</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p>Les cartes de passage affichent l'horaire et l'état du trafic en temps réel :</p>
                         <ul>
-                            <li><strong>Badge de ligne clignotant :</strong> le véhicule arrive dans moins de <strong>2 minutes</strong> (approche imminente).</li>
-                            <li><strong>Pastille <code>+X</code> avec horloge :</strong> indique le retard estimé en minutes par rapport à l'horaire théorique (jaune dès <code>+1</code> min, orange dès <code>+3</code> min, rouge dès <code>+6</code> min).</li>
+                            <li><strong>Badge lumineux & « Approche imminente » :</strong> le véhicule arrive dans moins de <strong>2 minutes</strong>.</li>
+                            <li><strong>Pastille <code>+X min</code> avec horloge :</strong> indique le retard estimé par rapport à l'horaire théorique (jaune dès <code>+1</code> min, orange dès <code>+3</code> min, rouge dès <code>+6</code> min).</li>
                         </ul>
                     </div>
                 </details>
@@ -217,20 +232,20 @@
                 <details class="help-accordion">
                     <summary>
                         <div>
-                            <span>4. Suivre un bus ou métro en direct (Timeline)</span>
+                            <span>5. Suivre un bus ou métro en temps réel (Timeline)</span>
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p>Touchez <strong>n'importe quelle ligne du tableau des horaires</strong> pour ouvrir le suivi détaillé de la course en cours.</p>
-                        <p>La chronologie affiche tous les arrêts de la ligne, l'heure de passage estimée à chaque arrêt, la durée entre deux arrêts ainsi que la <strong>position actuelle du véhicule</strong> mise à jour chaque seconde.</p>
-                        <p>La vue suit automatiquement l'avancement du véhicule. Si vous faites défiler la liste manuellement pour consulter les arrêts suivants, un <strong>bouton flottant en bas</strong> apparaît pour recentrer instantanément l'écran sur le véhicule.</p>
+                        <p>Touchez <strong>n'importe quelle carte de passage</strong> pour ouvrir le suivi détaillé de la course en cours.</p>
+                        <p>La chronologie affiche tous les arrêts de la ligne, l'heure de passage estimée à chaque arrêt, le temps de trajet entre deux arrêts ainsi que la <strong>position actuelle du véhicule</strong> mise à jour chaque seconde.</p>
+                        <p>La vue suit automatiquement l'avancement du véhicule. Si vous faites défiler la liste manuellement, un bouton pilule <strong>« Recentrer sur le bus »</strong> apparaît en bas pour revenir sur le véhicule.</p>
                     </div>
                 </details>
 
                 <details class="help-accordion">
                     <summary>
                         <div>
-                            <span>5. Consulter et filtrer l'Info-Trafic</span>
+                            <span>6. Consulter et filtrer l'Info-Trafic</span>
                         </div>
                     </summary>
                     <div class="details-content">
@@ -242,31 +257,33 @@
                 <details class="help-accordion">
                     <summary>
                         <div>
-                            <span>6. Mode Panneau d'affichage grand format</span>
+                            <span>7. Mode Panneau grand format et installation (PWA)</span>
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p>À droite des badges de lignes de votre arrêt, le bouton rose représentant un <strong>écran d'affichage</strong> ouvre le <strong>Mode Panneau</strong> (<code>/display</code>).</p>
-                        <p>Conçu pour une consultation grand format ou un écran dédié (tablette, moniteur mural, bureau), il affiche une horloge temps réel, actualise automatiquement les départs toutes les <strong>30 secondes</strong> et fait défiler les alertes trafic concernées en haut de l'écran (ou via le bouton flottant <strong><code>i</code></strong> en bas à droite). Si vous aviez filtré des lignes ou des directions avant de cliquer, cette sélection est automatiquement conservée.</p>
+                        <p><strong>Mode Panneau :</strong> à droite de la barre de filtres d'un arrêt, l'icône d'<strong>écran d'affichage</strong> ouvre la vue grand format (<code>/display</code>) avec horloge temps réel, actualisation toutes les 30 secondes et bandeau d'info-trafic défilant.</p>
+                        <p><strong>Liens partageables :</strong> l'adresse dans la barre de navigation se met à jour en temps réel (<code>?stop_id=...&amp;lines=...</code>) pour partager une vue déjà filtrée.</p>
+                        <p><strong>Installation PWA :</strong> depuis le menu de votre navigateur (<em>« Ajouter à l'écran d'accueil »</em> sur mobile ou <em>« Installer »</em> sur ordinateur), ajoutez Tisséo Nano comme application plein écran.</p>
                     </div>
                 </details>
 
                 <details class="help-accordion">
                     <summary>
                         <div>
-                            <span>7. Mémoire automatique, favoris et installation (PWA)</span>
+                            <span>8. Confidentialité et politique « Zéro Log »</span>
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p><strong>Sauvegarde automatique :</strong> votre dernier arrêt consulté ainsi que vos filtres de lignes et de directions sont enregistrés localement sur votre appareil. Lorsque vous fermez puis rouvrez Tisséo Nano, votre vue habituelle se recharge immédiatement.</p>
-                        <p><strong>Liens personnalisés :</strong> l'adresse dans la barre de navigation se met à jour en temps réel (<code>?stop_id=...&amp;lines=...</code>). Vous pouvez la partager ou l'enregistrer en favori pour accéder directement à un trajet précis (par exemple <em>Aller travail</em> et <em>Retour maison</em>).</p>
-                        <p><strong>Installation sur mobile et ordinateur :</strong> Tisséo Nano est une application web progressive (PWA). Depuis le menu de votre navigateur (<em>« Ajouter à l'écran d'accueil »</em> sur iOS/Android ou <em>« Installer »</em> sur ordinateur), vous pouvez l'ajouter comme une application autonome en plein écran.</p>
+                        <p><strong>Aucun compte, aucun traceur :</strong> Tisséo Nano fonctionne sans inscription et n'utilise aucun cookie publicitaire, outil de mesure d'audience ou traceur tiers.</p>
+                        <p><strong>Géolocalisation 100 % locale :</strong> lorsque vous utilisez <em>« Se localiser »</em>, le calcul des arrêts les plus proches est réalisé directement sur votre appareil à partir d'un catalogue mis en cache. Vos coordonnées GPS ne sont jamais envoyées au serveur.</p>
+                        <p><strong>Serveur sans journaux d'accès (No-Log) :</strong> aucune adresse IP, aucun historique de recherche ni aucun arrêt consulté n'est enregistré dans les journaux du serveur ou du proxy.</p>
+                        <p><strong>Données stockées uniquement chez vous :</strong> votre dernier arrêt, vos arrêts favoris et vos filtres de lignes/directions sont conservés exclusivement dans le stockage local de votre navigateur (<code>localStorage</code>). Vous pouvez les effacer à tout moment en vidant les données du site dans les réglages de votre navigateur.</p>
                     </div>
                 </details>
             </div>
         </div>
     </div>
 
-    <script src="/script.js?v=26"></script>
+    <script src="/script.js?v=27"></script>
 </body>
 </html>

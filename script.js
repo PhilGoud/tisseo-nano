@@ -3,8 +3,10 @@
 let selectedRouteFilters = new Map(); // routeName -> 'all' | dirKey ('0' | '1' | ...)
 let routeDirectionsMap = new Map();   // routeName -> [{ dir_key, label }, ...]
 let currentFilteredStopId = null;
+let currentFilteredStopName = '';
 const INITIAL_SCHEDULES_LIMIT = 8;
 const MAX_VISIBLE_SCHEDULES = 25;
+const MAX_FAVORITES = 6;
 let visibleSchedulesLimit = INITIAL_SCHEDULES_LIMIT;
 const STORAGE_KEY = 'tisseo_nano_state_v1';
 
@@ -29,6 +31,134 @@ function updateSavedState(patch) {
     }
 }
 
+function getLastStopFromState() {
+    const saved = getSavedState();
+    if (saved.last_stop && saved.last_stop.stop_id) {
+        return saved.last_stop;
+    }
+    if (saved.stop_id) {
+        return {
+            stop_id: saved.stop_id,
+            stop_name: saved.stop_name || `Arrêt ${saved.stop_id}`,
+            lines: saved.lines || null
+        };
+    }
+    return null;
+}
+
+function getFavoritesFromState() {
+    const saved = getSavedState();
+    return Array.isArray(saved.favorites) ? saved.favorites : [];
+}
+
+function getRecentsFromState() {
+    const saved = getSavedState();
+    const list = Array.isArray(saved.recent_stops) ? saved.recent_stops.slice() : [];
+    const last = getLastStopFromState();
+    const clearedAt = saved.recents_cleared_at || 0;
+    const lastTs = (last && last.updated_at) || 0;
+    const allowLegacyLast = !clearedAt || (lastTs > clearedAt);
+    if (last && last.stop_id && (list.length > 0 || allowLegacyLast)) {
+        const prevMatching = list.find(item => item && item.stop_id === last.stop_id);
+        const lastQuai = (last.quai === 'q0' || last.quai === 'q1')
+            ? last.quai
+            : ((prevMatching && (prevMatching.quai === 'q0' || prevMatching.quai === 'q1')) ? prevMatching.quai : null);
+        const lastLines = last.lines || (prevMatching ? prevMatching.lines : null) || null;
+        const lastId = makePresetId(last.stop_id, lastLines, lastQuai);
+        const lastEntry = {
+            id: lastId,
+            stop_id: last.stop_id,
+            stop_name: last.stop_name || (prevMatching ? prevMatching.stop_name : '') || `Arrêt ${last.stop_id}`,
+            commune: last.commune || (prevMatching ? prevMatching.commune : '') || ((saved.stop_commune_cache && saved.stop_commune_cache[last.stop_id]) || ''),
+            lines: lastLines,
+            quai: lastQuai,
+            updated_at: last.updated_at || Date.now()
+        };
+        const rest = list.filter(item => item && item.stop_id && item.stop_id !== last.stop_id);
+        return [lastEntry, ...rest].slice(0, 2);
+    }
+    return list.slice(0, 2);
+}
+
+function recordRecentStopConfig(stopId, stopName, linesParam = null, quaiParam = null) {
+    if (!stopId) return;
+    const saved = getSavedState();
+    const effQuai = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : null;
+    const effLines = linesParam || null;
+    const id = makePresetId(stopId, effLines, effQuai);
+    const cachedCommune = (saved.stop_commune_cache && saved.stop_commune_cache[stopId]) || '';
+    const subText = (stopId === currentFilteredStopId)
+        ? (document.getElementById('selected-stop-subtitle')?.textContent || '').trim()
+        : '';
+    const communeVal = subText || cachedCommune || (saved.last_stop && saved.last_stop.stop_id === stopId ? (saved.last_stop.commune || '') : '');
+    const titleVal = stopName || (saved.last_stop && saved.last_stop.stop_id === stopId ? saved.last_stop.stop_name : '') || `Arrêt ${stopId}`;
+
+    const entry = {
+        id,
+        stop_id: stopId,
+        stop_name: titleVal,
+        commune: communeVal,
+        lines: effLines,
+        quai: effQuai,
+        updated_at: Date.now()
+    };
+
+    const existing = Array.isArray(saved.recent_stops) ? saved.recent_stops : [];
+    const filtered = existing.filter(item => item && item.stop_id && item.stop_id !== stopId);
+    const nextRecents = [entry, ...filtered].slice(0, 2);
+    updateSavedState({ recent_stops: nextRecents });
+}
+
+function makePresetId(stopId, linesParam, quaiParam = null) {
+    const qPart = (quaiParam && quaiParam !== 'all') ? `::${quaiParam}` : '';
+    return `${stopId}::${linesParam || ''}${qPart}`;
+}
+
+function isExactFavoriteConfig(stopId, linesParam, quaiParam = null) {
+    const effQuai = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : null;
+    const effLines = linesParam || '';
+    return getFavoritesFromState().some(f => {
+        if (!f || !f.stop_id) return false;
+        const fQuai = (f.quai === 'q0' || f.quai === 'q1') ? f.quai : null;
+        return f.stop_id === stopId && (f.lines || '') === effLines && fQuai === effQuai;
+    });
+}
+
+function isPresetFavorite(stopId, linesParam, quaiParam = null) {
+    const effQuai = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : null;
+    const targetId = makePresetId(stopId, linesParam, effQuai);
+    return getFavoritesFromState().some(f => {
+        if (!f || !f.stop_id) return false;
+        const fQuai = (f.quai === 'q0' || f.quai === 'q1') ? f.quai : null;
+        if (f.id === targetId) return true;
+        return f.stop_id === stopId && (f.lines || '') === (linesParam || '') && fQuai === effQuai;
+    });
+}
+
+function cacheRoutesMetadata(routes) {
+    if (!Array.isArray(routes) || routes.length === 0) return;
+    const saved = getSavedState();
+    const meta = { ...(saved.routes_meta || {}) };
+    routes.forEach(r => {
+        const name = r.route_short_name || '';
+        if (!name) return;
+        const dirs = {};
+        if (Array.isArray(r.directions)) {
+            r.directions.forEach(d => {
+                if (d && d.dir_key !== undefined && d.label) {
+                    dirs[String(d.dir_key)] = d.label;
+                }
+            });
+        }
+        meta[name] = {
+            color: r.route_color || 'e36c0a',
+            text_color: r.route_text_color || 'ffffff',
+            dirs
+        };
+    });
+    updateSavedState({ routes_meta: meta });
+}
+
 function syncRouteDirections(routes, schedules = []) {
     if (Array.isArray(routes)) {
         routes.forEach(r => {
@@ -39,6 +169,7 @@ function syncRouteDirections(routes, schedules = []) {
                 : [];
             routeDirectionsMap.set(label, dirs.slice(0, 2));
         });
+        cacheRoutesMetadata(routes);
     }
 
     if (Array.isArray(schedules) && schedules.length > 0) {
@@ -87,9 +218,9 @@ function serializeRouteFilters() {
     return parts.length > 0 ? parts.join(',') : null;
 }
 
-function parseRouteFiltersParam(linesParam) {
-    selectedRouteFilters.clear();
-    if (!linesParam) return;
+function parseLinesToMap(linesParam) {
+    const map = new Map();
+    if (!linesParam) return map;
     linesParam.split(',').forEach(raw => {
         const token = raw.trim();
         if (!token) return;
@@ -97,13 +228,16 @@ function parseRouteFiltersParam(linesParam) {
         if (sepIdx > 0) {
             const route = token.slice(0, sepIdx).trim();
             const dir = token.slice(sepIdx + 1).trim();
-            if (route) {
-                selectedRouteFilters.set(route, dir || 'all');
-            }
+            if (route) map.set(route, dir || 'all');
         } else {
-            selectedRouteFilters.set(token, 'all');
+            map.set(token, 'all');
         }
     });
+    return map;
+}
+
+function parseRouteFiltersParam(linesParam) {
+    selectedRouteFilters = parseLinesToMap(linesParam);
 }
 
 function renderStopBadges(routes, interactive = false) {
@@ -122,21 +256,142 @@ function renderStopBadges(routes, interactive = false) {
         `</span>`;
 }
 
+function renderPresetFilterPills(stopId, linesParam) {
+    const saved = getSavedState();
+    const meta = saved.routes_meta || {};
+    const filterMap = parseLinesToMap(linesParam);
+
+    if (filterMap.size > 0) {
+        const pills = [];
+        filterMap.forEach((mode, route) => {
+            const info = meta[route] || { color: 'e36c0a', text_color: 'ffffff', dirs: {} };
+            const bg = `#${info.color}`;
+            const fg = `#${info.text_color}`;
+            if (mode && mode !== 'all') {
+                const dirLabel = (info.dirs && info.dirs[mode]) ? info.dirs[mode] : mode;
+                pills.push(`<span class="badge" style="background-color: ${bg}; color: ${fg};">${route}<span class="badge-dir">→ ${dirLabel}</span></span>`);
+            } else {
+                pills.push(`<span class="badge" style="background-color: ${bg}; color: ${fg};">${route}</span>`);
+            }
+        });
+        return pills.join('');
+    }
+
+    const stopRoutesCache = (saved.stop_routes_cache && saved.stop_routes_cache[stopId]) || [];
+    if (stopRoutesCache.length > 0) {
+        return stopRoutesCache.map(r => {
+            const bg = `#${r.route_color || 'e36c0a'}`;
+            const fg = `#${r.route_text_color || 'ffffff'}`;
+            return `<span class="badge" style="background-color: ${bg}; color: ${fg};">${r.route_short_name}</span>`;
+        }).join('');
+    }
+
+    return '<span class="badge" style="background-color: rgba(255,255,255,0.12); color: #d6d3ec;">Toutes les lignes</span>';
+}
+
+function updateFavoriteHeaderButton() {
+    const favBtn = document.getElementById('btn-header-fav');
+    if (!favBtn || !currentFilteredStopId) return;
+    const linesParam = serializeRouteFilters();
+    const quaiParam = getCurrentActiveQuaiParam();
+    const active = isPresetFavorite(currentFilteredStopId, linesParam, quaiParam);
+    favBtn.classList.toggle('is-favorite', active);
+    favBtn.title = active ? 'Retirer ce réglage des favoris' : 'Ajouter ce réglage aux favoris';
+    favBtn.setAttribute('aria-label', favBtn.title);
+}
+
+function getCurrentActiveQuaiParam() {
+    if (Array.isArray(currentStopQuais) && currentStopQuais.length === 2 && (selectedQuaiMode === 'q0' || selectedQuaiMode === 'q1')) {
+        return selectedQuaiMode;
+    }
+    return null;
+}
+
+window.toggleCurrentStopFavorite = function() {
+    if (!currentFilteredStopId) return;
+    const linesParam = serializeRouteFilters();
+    const quaiParam = getCurrentActiveQuaiParam();
+    window.toggleFavoritePreset(currentFilteredStopId, currentFilteredStopName, linesParam, null, quaiParam);
+    updateFavoriteHeaderButton();
+};
+
+window.toggleFavoritePreset = function(stopId, stopName, linesParam, event, quaiParam = null) {
+    if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+    }
+    const effectiveQuai = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : null;
+    const id = makePresetId(stopId, linesParam, effectiveQuai);
+    let favs = getFavoritesFromState();
+    const idx = favs.findIndex(f => f.id === id || (!effectiveQuai && f.stop_id === stopId && (f.lines || '') === (linesParam || '') && !f.quai));
+    const isRemoving = idx !== -1;
+
+    if (isRemoving) {
+        favs.splice(idx, 1);
+    } else {
+        const subText = (document.getElementById('selected-stop-subtitle')?.textContent || '').trim();
+        const saved = getSavedState();
+        const cachedCommune = (saved.stop_commune_cache && saved.stop_commune_cache[stopId]) || '';
+        const communeVal = (stopId === currentFilteredStopId && subText) ? subText : cachedCommune;
+        favs.unshift({
+            id,
+            stop_id: stopId,
+            stop_name: stopName || `Arrêt ${stopId}`,
+            commune: communeVal || '',
+            lines: linesParam || null,
+            quai: effectiveQuai
+        });
+        if (favs.length > MAX_FAVORITES) {
+            favs = favs.slice(0, MAX_FAVORITES);
+        }
+    }
+
+    updateSavedState({ favorites: favs });
+
+    if (currentFilteredStopId) {
+        updateFavoriteHeaderButton();
+        return;
+    }
+
+    const clickedCard = event && event.currentTarget ? event.currentTarget.closest('.home-stop-card') : null;
+    if (isRemoving && clickedCard) {
+        const sectionBlock = clickedCard.closest('.home-section-block');
+        animateRemoveElement(clickedCard, () => {
+            clickedCard.remove();
+            if (sectionBlock && sectionBlock.querySelectorAll('.home-stop-card').length === 0) {
+                animateRemoveElement(sectionBlock, () => sectionBlock.remove());
+            }
+        });
+        return;
+    }
+
+    if (!isRemoving && clickedCard && clickedCard.closest('.home-section-block')?.querySelector('.home-clear-recents-btn')) {
+        const sectionBlock = clickedCard.closest('.home-section-block');
+        animateRemoveElement(clickedCard, () => {
+            clickedCard.remove();
+            if (sectionBlock && sectionBlock.querySelectorAll('.home-stop-card').length === 0) {
+                animateRemoveElement(sectionBlock, () => sectionBlock.remove());
+            } else {
+                renderHomeScreen();
+            }
+        });
+        return;
+    }
+
+    renderHomeScreen();
+};
+
 window.toggleRouteFilter = function(routeName) {
     const dirs = routeDirectionsMap.get(routeName) || [];
     const current = selectedRouteFilters.get(routeName);
 
     if (!current) {
-        // 1x : filtrer sur la ligne (les 2 sens)
         selectedRouteFilters.set(routeName, 'all');
     } else if (current === 'all' && dirs.length >= 2) {
-        // 2x : direction 1
         selectedRouteFilters.set(routeName, dirs[0].dir_key);
     } else if (dirs.length >= 2 && current === dirs[0].dir_key) {
-        // 3x : direction 2
         selectedRouteFilters.set(routeName, dirs[1].dir_key);
     } else {
-        // 4x (ou 2x si un seul sens) : désactiver le filtre
         selectedRouteFilters.delete(routeName);
     }
 
@@ -148,6 +403,149 @@ window.showMoreSchedules = function() {
     visibleSchedulesLimit = Math.min(MAX_VISIBLE_SCHEDULES, visibleSchedulesLimit + 10);
     applyRouteFilter();
 };
+
+function scheduleMatchesFilterMap(s, filterMap) {
+    if (!filterMap || filterMap.size === 0) return true;
+    const route = s.route_name || '';
+    const mode = filterMap.get(route);
+    if (!mode) return false;
+    if (mode === 'all') return true;
+
+    const rowDir = (s.direction_id !== undefined && s.direction_id !== null) ? String(s.direction_id).trim() : '';
+    const rowDest = (s.last_stop_name || '').toLowerCase();
+    const saved = getSavedState();
+    const dirs = (saved.routes_meta && saved.routes_meta[route] && saved.routes_meta[route].dirs) || {};
+    const targetLabel = (dirs[mode] || mode).toLowerCase();
+
+    if (rowDir !== '') {
+        return (rowDir === mode) || (dirs[mode] && rowDest === targetLabel);
+    }
+    return rowDest.includes(targetLabel);
+}
+
+let currentStopQuais = []; // liste de 2 stop_id si l'arrêt a exactement 2 quais
+let selectedQuaiMode = 'all'; // 'all' (<->), 'q0' (->), 'q1' (<-)
+
+function getQuaiSymbol(mode = selectedQuaiMode) {
+    if (mode === 'q0') return '->';
+    if (mode === 'q1') return '<-';
+    return '<->';
+}
+
+function getActiveQuaiStopId() {
+    if (!Array.isArray(currentStopQuais) || currentStopQuais.length !== 2) return null;
+    if (selectedQuaiMode === 'q0') return currentStopQuais[0];
+    if (selectedQuaiMode === 'q1') return currentStopQuais[1];
+    return null;
+}
+
+function syncStopQuaisFromHeader(res) {
+    const rawQuais = res && res.headers ? res.headers.get('X-Stop-Quais') : null;
+    if (rawQuais) {
+        try {
+            const parsed = JSON.parse(decodeURIComponent(rawQuais));
+            if (Array.isArray(parsed) && parsed.length === 2) {
+                currentStopQuais = parsed;
+                return;
+            }
+        } catch (e) {
+            // Ignore malformed header
+        }
+    }
+    currentStopQuais = [];
+    if (selectedQuaiMode !== 'all') {
+        selectedQuaiMode = 'all';
+    }
+}
+
+function cycleQuaiFilter() {
+    if (!Array.isArray(currentStopQuais) || currentStopQuais.length !== 2) return;
+    if (selectedQuaiMode === 'all') {
+        selectedQuaiMode = 'q0';
+    } else if (selectedQuaiMode === 'q0') {
+        selectedQuaiMode = 'q1';
+    } else {
+        selectedQuaiMode = 'all';
+    }
+
+    const qParam = selectedQuaiMode === 'all' ? null : selectedQuaiMode;
+    updateURLParam('quai', qParam);
+
+    const saved = getSavedState();
+    if (saved.last_stop) {
+        updateSavedState({
+            last_stop: {
+                ...saved.last_stop,
+                quai: qParam
+            }
+        });
+    }
+    if (typeof updateFavoriteHeaderButton === 'function') {
+        updateFavoriteHeaderButton();
+    }
+
+    updateQuaiButtonsUI();
+    applyRouteFilter();
+    updateDisplayLinksWithQuai();
+}
+
+function updateQuaiButtonsUI() {
+    const hasTwo = Array.isArray(currentStopQuais) && currentStopQuais.length === 2;
+    const sym = getQuaiSymbol(selectedQuaiMode);
+    const titleText = selectedQuaiMode === 'all'
+        ? 'Tous les quais (<->) — cliquer pour filtrer un sens'
+        : (selectedQuaiMode === 'q0'
+            ? 'Quai 1 (->) — cliquer pour passer à l\'autre quai'
+            : 'Quai 2 (<-) — cliquer pour revenir à tous les quais');
+
+    document.querySelectorAll('.btn-quai-cycle').forEach(btn => {
+        if (!hasTwo) {
+            btn.style.display = 'none';
+            return;
+        }
+        btn.style.display = '';
+        btn.innerHTML = renderQuaiIconSvg(selectedQuaiMode);
+        btn.title = titleText;
+        btn.setAttribute('aria-label', titleText);
+        btn.dataset.quaiMode = selectedQuaiMode;
+        btn.classList.toggle('is-active', selectedQuaiMode !== 'all');
+    });
+}
+
+function updateDisplayLinksWithQuai() {
+    const qParam = selectedQuaiMode === 'all' ? null : selectedQuaiMode;
+    document.querySelectorAll('a.btn-display-icon').forEach(a => {
+        try {
+            const url = new URL(a.href, window.location.origin);
+            if (qParam) {
+                url.searchParams.set('quai', qParam);
+            } else {
+                url.searchParams.delete('quai');
+            }
+            a.href = url.pathname + url.search;
+        } catch (e) {
+            // Ignore URL parse error
+        }
+    });
+}
+
+function renderQuaiIconSvg(mode = selectedQuaiMode) {
+    if (mode === 'q0') {
+        return `<svg viewBox="0 0 20 14" width="20" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 7h15"/><path d="M12 2.5 17 7l-5 4.5"/></svg>`;
+    }
+    if (mode === 'q1') {
+        return `<svg viewBox="0 0 20 14" width="20" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 7H3"/><path d="M8 2.5 3 7l5 4.5"/></svg>`;
+    }
+    return `<svg viewBox="0 0 20 14" width="20" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h14"/><path d="M13.5 1.5 17 4.5l-3.5 3"/><path d="M17 9.5H3"/><path d="M6.5 6.5 3 9.5l3.5 3"/></svg>`;
+}
+
+function renderQuaiCycleButtonHtml() {
+    const hasTwo = Array.isArray(currentStopQuais) && currentStopQuais.length === 2;
+    const sym = getQuaiSymbol(selectedQuaiMode);
+    const activeCls = selectedQuaiMode !== 'all' ? ' is-active' : '';
+    const displayStyle = hasTwo ? '' : ' style="display: none;"';
+    return `<button type="button" class="btn-quai-cycle${activeCls}" data-quai-mode="${selectedQuaiMode}"${displayStyle} onclick="cycleQuaiFilter()" title="Filtrer par quai (${sym})" aria-label="Filtrer par quai">${renderQuaiIconSvg(selectedQuaiMode)}</button>`;
+}
 
 function applyRouteFilter() {
     const hasFilter = selectedRouteFilters.size > 0;
@@ -187,70 +585,78 @@ function applyRouteFilter() {
         }
     });
 
-    const tbody = document.querySelector('#stop-schedule-container .arrival-table tbody, #schedules-body');
-    if (!tbody) return;
+    const listContainer = document.querySelector('#stop-schedule-container .departures-cards-list, #schedules-body');
+    if (listContainer) {
+        const cards = listContainer.querySelectorAll('[data-route]');
+        if (cards.length > 0) {
+            let totalMatching = 0;
+            let visibleCount = 0;
+            const activeQuaiId = getActiveQuaiStopId();
+            cards.forEach(card => {
+                const route = card.dataset.route;
+                const cardStopId = (card.dataset.stopId || '').trim();
+                const filterMode = selectedRouteFilters.get(route);
+                let match = false;
 
-    const rows = tbody.querySelectorAll('tr[data-route]');
-    if (rows.length === 0) return;
-
-    let totalMatching = 0;
-    let visibleCount = 0;
-    rows.forEach(row => {
-        const route = row.dataset.route;
-        const filterMode = selectedRouteFilters.get(route);
-        let match = false;
-
-        if (!hasFilter) {
-            match = true;
-        } else if (filterMode) {
-            if (filterMode === 'all') {
-                match = true;
-            } else {
-                const rowDir = (row.dataset.dir || '').trim();
-                const rowDest = (row.dataset.dest || '').toLowerCase();
-                const dirs = routeDirectionsMap.get(route) || [];
-                const dirObj = dirs.find(d => d.dir_key === filterMode);
-
-                if (rowDir !== '') {
-                    match = (rowDir === filterMode) || (dirObj && rowDest === dirObj.label.toLowerCase());
-                } else {
-                    const targetLabel = (dirObj ? dirObj.label : filterMode).toLowerCase();
-                    match = rowDest.includes(targetLabel);
+                if (activeQuaiId && cardStopId && cardStopId !== activeQuaiId) {
+                    card.style.display = 'none';
+                    return;
                 }
+
+                if (!hasFilter) {
+                    match = true;
+                } else if (filterMode) {
+                    if (filterMode === 'all') {
+                        match = true;
+                    } else {
+                        const rowDir = (card.dataset.dir || '').trim();
+                        const rowDest = (card.dataset.dest || '').toLowerCase();
+                        const dirs = routeDirectionsMap.get(route) || [];
+                        const dirObj = dirs.find(d => d.dir_key === filterMode);
+
+                        if (rowDir !== '') {
+                            match = (rowDir === filterMode) || (dirObj && rowDest === dirObj.label.toLowerCase());
+                        } else {
+                            const targetLabel = (dirObj ? dirObj.label : filterMode).toLowerCase();
+                            match = rowDest.includes(targetLabel);
+                        }
+                    }
+                }
+
+                if (match && totalMatching < MAX_VISIBLE_SCHEDULES) {
+                    totalMatching++;
+                    if (visibleCount < limit) {
+                        card.style.display = '';
+                        visibleCount++;
+                    } else {
+                        card.style.display = 'none';
+                    }
+                } else {
+                    card.style.display = 'none';
+                }
+            });
+
+            let emptyMsg = listContainer.querySelector('.filter-empty-card');
+            if (visibleCount === 0) {
+                if (!emptyMsg) {
+                    emptyMsg = document.createElement('div');
+                    emptyMsg.className = 'filter-empty-card';
+                    emptyMsg.style.cssText = 'text-align: center; color: var(--text-muted); padding: 28px 16px; background: rgba(255,255,255,0.04); border-radius: 16px;';
+                    emptyMsg.textContent = 'Aucun passage prévu pour cette sélection.';
+                    listContainer.appendChild(emptyMsg);
+                }
+            } else if (emptyMsg) {
+                emptyMsg.remove();
+            }
+
+            const moreContainer = document.getElementById('schedules-more-container');
+            if (moreContainer) {
+                const remaining = totalMatching - visibleCount;
+                moreContainer.innerHTML = (!isDisplay && remaining > 0)
+                    ? `<button type="button" class="btn-load-more" onclick="showMoreSchedules()">Voir plus (${remaining})</button>`
+                    : '';
             }
         }
-
-        if (match && totalMatching < MAX_VISIBLE_SCHEDULES) {
-            totalMatching++;
-            if (visibleCount < limit) {
-                row.style.display = '';
-                visibleCount++;
-            } else {
-                row.style.display = 'none';
-            }
-        } else {
-            row.style.display = 'none';
-        }
-    });
-
-    let emptyRow = tbody.querySelector('.filter-empty-row');
-    if (visibleCount === 0) {
-        if (!emptyRow) {
-            emptyRow = document.createElement('tr');
-            emptyRow.className = 'filter-empty-row';
-            emptyRow.innerHTML = '<td colspan="3" style="text-align: center; color: var(--text-muted); padding: 24px;">Aucun passage prévu pour cette sélection.</td>';
-            tbody.appendChild(emptyRow);
-        }
-    } else if (emptyRow) {
-        emptyRow.remove();
-    }
-
-    const moreContainer = document.getElementById('schedules-more-container');
-    if (moreContainer) {
-        const remaining = totalMatching - visibleCount;
-        moreContainer.innerHTML = (!isDisplay && remaining > 0)
-            ? `<button type="button" class="btn-load-more" onclick="showMoreSchedules()">Voir plus (${remaining})</button>`
-            : '';
     }
 
     const linesParam = serializeRouteFilters();
@@ -264,10 +670,33 @@ function applyRouteFilter() {
             if (linesParam) displayLines[stopId] = linesParam;
             else delete displayLines[stopId];
             updateSavedState({ display_lines: displayLines });
+
+            const backLink = document.getElementById('display-back-link');
+            if (backLink) {
+                const stopName = document.body.dataset.stopName || '';
+                const url = new URL('/', window.location.origin);
+                url.searchParams.set('stop_id', stopId);
+                if (stopName) url.searchParams.set('stop_name', stopName);
+                if (linesParam) url.searchParams.set('lines', linesParam);
+                backLink.href = url.pathname + url.search;
+            }
         }
     } else {
         if (currentFilteredStopId) {
-            updateSavedState({ lines: linesParam || null });
+            const prevLast = getLastStopFromState();
+            const keepQuai = (prevLast && prevLast.stop_id === currentFilteredStopId && (prevLast.quai === 'q0' || prevLast.quai === 'q1'))
+                ? prevLast.quai
+                : getCurrentActiveQuaiParam();
+            const nextLast = {
+                stop_id: currentFilteredStopId,
+                stop_name: currentFilteredStopName,
+                lines: linesParam || null,
+                quai: keepQuai || null,
+                updated_at: Date.now()
+            };
+            updateSavedState({ last_stop: nextLast });
+            recordRecentStopConfig(currentFilteredStopId, currentFilteredStopName, linesParam || null, keepQuai || null);
+            updateFavoriteHeaderButton();
         }
         const displayBtn = document.querySelector('.btn-display-icon');
         if (displayBtn && currentFilteredStopId) {
@@ -277,9 +706,29 @@ function applyRouteFilter() {
     }
 }
 
-function isImminent(arrivalTime) {
-    const diffSec = arrivalTime - (Date.now() / 1000);
+function getRealArrivalTimestamp(s) {
+    return (s.arrival_time || 0) + (s.delay || 0);
+}
+
+function isImminent(realTimestamp) {
+    const diffSec = realTimestamp - (Date.now() / 1000);
     return diffSec >= -60 && diffSec < 120;
+}
+
+function formatWaitSubtitle(s) {
+    const realTs = getRealArrivalTimestamp(s);
+    const diffSec = realTs - (Date.now() / 1000);
+    const mins = Math.max(0, Math.round(diffSec / 60));
+    if (diffSec >= -60 && diffSec < 120) {
+        return { text: 'Approche imminente', imminent: true };
+    }
+    if (mins <= 20) {
+        return { text: `Dans ${mins} min`, imminent: false };
+    }
+    return {
+        text: (s.delay || 0) >= 60 ? 'Retard estimé' : "À l'heure",
+        imminent: false
+    };
 }
 
 function formatTime(timestamp) {
@@ -294,7 +743,7 @@ function renderDelayBadge(delaySeconds) {
     if (mins >= 6) level = 'delay-high';
     else if (mins >= 3) level = 'delay-medium';
     const clockIcon = `<svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`;
-    return `<span class="delay-pill ${level}" title="${mins} min de retard">${clockIcon}<span>+${mins}</span></span>`;
+    return `<span class="delay-pill ${level}" title="${mins} min de retard">${clockIcon}<span>+${mins} min</span></span>`;
 }
 
 function renderSkeleton(lines = 4) {
@@ -305,9 +754,21 @@ async function fetchStopRoutes(stopId) {
     if (!stopId) return [];
     try {
         const res = await fetch(`/api/stop_routes/${encodeURIComponent(stopId)}`);
+        syncServerUpdatedAt(res);
         if (!res.ok) return [];
         const data = await res.json();
-        return Array.isArray(data) ? data : [];
+        if (Array.isArray(data)) {
+            const saved = getSavedState();
+            const cache = { ...(saved.stop_routes_cache || {}) };
+            cache[stopId] = data.map(r => ({
+                route_short_name: r.route_short_name,
+                route_color: r.route_color,
+                route_text_color: r.route_text_color
+            }));
+            updateSavedState({ stop_routes_cache: cache });
+            return data;
+        }
+        return [];
     } catch (e) {
         console.error("Erreur de chargement des lignes de l'arrêt", e);
         return [];
@@ -324,7 +785,44 @@ function initPWA() {
     }
 }
 
-// Point d'entrée principal
+let serverUpdatedAt = parseInt((document.body && document.body.dataset && document.body.dataset.serverUpdatedAt) || '0', 10) || 0;
+
+function syncServerUpdatedAt(res) {
+    if (!res || !res.headers) return;
+    const raw = res.headers.get('X-Data-Updated-At');
+    const ts = parseInt(raw || '0', 10);
+    if (ts > 0) {
+        serverUpdatedAt = ts;
+    }
+}
+
+function formatServerUpdatedLabel() {
+    if (!serverUpdatedAt) {
+        return 'Données temps réel Tisséo';
+    }
+    const d = new Date(serverUpdatedAt * 1000);
+    const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    return `Mis à jour le ${dateStr} à ${timeStr}`;
+}
+
+function updateAllServerFooters() {
+    const label = formatServerUpdatedLabel();
+    const stopFooter = document.querySelector('#stop-schedule-container .stop-panel-footer');
+    if (stopFooter) {
+        stopFooter.textContent = label;
+    }
+    const timelineFooter = document.getElementById('timeline-footer');
+    if (timelineFooter) {
+        timelineFooter.textContent = label;
+    }
+    const boardFooter = document.getElementById('board-footer');
+    if (boardFooter) {
+        const stopName = document.body.dataset.stopName || '';
+        boardFooter.textContent = stopName ? `${label} • Prochains départs à ${stopName}` : label;
+    }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     initPWA();
     injectTimelineModal();
@@ -339,14 +837,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 // ==========================================
-// --- LOGIQUE SPECIFIQUE : INDEX ---
+// --- LOGIQUE SPECIFIQUE : INDEX & ACCUEIL ---
 // ==========================================
 
 let allAlerts = [];
 let selectedAlertFilters = new Set();
 let currentStopRouteNames = new Set();
-const INITIAL_ALERTS_LIMIT = 6;
-let visibleAlertsLimit = INITIAL_ALERTS_LIMIT;
 
 function updateURLParam(key, value) {
     const url = new URL(window.location);
@@ -404,18 +900,13 @@ window.toggleAlertFilter = function(routeName) {
     } else {
         selectedAlertFilters.add(routeName);
     }
-    visibleAlertsLimit = INITIAL_ALERTS_LIMIT;
     renderAlertFilterBadges();
-    window.filterAlerts();
-};
-
-window.showMoreAlerts = function() {
-    visibleAlertsLimit += 10;
     window.filterAlerts();
 };
 
 function renderAlerts(alertsToRender) {
     const alertsDiv = document.getElementById('alerts-container');
+    if (!alertsDiv) return;
     alertsDiv.innerHTML = '';
     
     if (alertsToRender.length === 0) {
@@ -425,12 +916,11 @@ function renderAlerts(alertsToRender) {
         return;
     }
 
-    const slice = alertsToRender.slice(0, visibleAlertsLimit);
-    slice.forEach((alert, i) => {
+    alertsDiv.innerHTML = alertsToRender.map((alert, i) => {
         const bgColor = `#${alert.route_color}`;
         const textColor = `#${alert.route_text_color}`;
         const alertIdx = alert._idx !== undefined ? alert._idx : i;
-        alertsDiv.innerHTML += `
+        return `
             <details data-alert-idx="${alertIdx}">
                 <summary>
                     <div>
@@ -443,16 +933,8 @@ function renderAlerts(alertsToRender) {
                 </div>
             </details>
         `;
-    });
-
-    const remaining = alertsToRender.length - slice.length;
-    if (remaining > 0) {
-        alertsDiv.innerHTML += `
-            <button type="button" class="btn-load-more" onclick="showMoreAlerts()">
-                Voir plus (${remaining})
-            </button>
-        `;
-    }
+    }).join('');
+    alertsDiv.scrollTop = 0;
 }
 
 function getFilteredAlertsList() {
@@ -502,12 +984,6 @@ function updateDisplayAlertsUI(filteredAlerts) {
 }
 
 window.openDisplayAlertItem = function(alertIdx) {
-    const filtered = getFilteredAlertsList();
-    const pos = filtered.findIndex(a => a._idx === alertIdx);
-    if (pos !== -1 && pos >= visibleAlertsLimit) {
-        visibleAlertsLimit = pos + 1;
-        renderAlerts(filtered);
-    }
 
     window.openDisplayAlertsDrawer();
 
@@ -529,7 +1005,461 @@ window.filterAlerts = function() {
     updateDisplayAlertsUI(filtered);
 };
 
-// --- GÉOLOCALISATION & MODALES ---
+window.scrollToTrafficAlert = function(alertIdx) {
+    const traficPanel = document.getElementById('panel-trafic');
+    if (traficPanel) {
+        traficPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (alertIdx !== undefined && alertIdx !== null) {
+        const target = document.querySelector(`#alerts-container details[data-alert-idx="${alertIdx}"]`);
+        if (target) {
+            target.open = true;
+            target.classList.remove('is-highlighted');
+            void target.offsetWidth;
+            target.classList.add('is-highlighted');
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }
+};
+
+// --- RENDU DE L'ÉCRAN D'ACCUEIL (DERNIER ARRÊT + FAVORIS) ---
+
+window.openPresetStop = function(stopId, stopName, linesParam, quaiParam = null) {
+    parseRouteFiltersParam(linesParam || '');
+    selectedQuaiMode = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : 'all';
+    updateURLParam('quai', selectedQuaiMode === 'all' ? null : selectedQuaiMode);
+    window.selectStop(stopId, stopName, true);
+};
+
+function renderHomeQuaiBadgeHtml(kind, idx, quaiVal, hasTwoQuais) {
+    const mode = (quaiVal === 'q0' || quaiVal === 'q1') ? quaiVal : 'all';
+    if (!hasTwoQuais && mode === 'all') return '';
+    const activeCls = mode !== 'all' ? ' is-active' : '';
+    const sym = getQuaiSymbol(mode);
+    return `<span class="home-quai-pill${activeCls}" title="Sens / Quai (${sym})" aria-hidden="true">${renderQuaiIconSvg(mode)}</span>`;
+}
+
+
+window.clearRecentStops = function(event) {
+    if (event) {
+        event.stopPropagation();
+        event.preventDefault();
+    }
+    const saved = getSavedState();
+    const patch = {
+        recent_stops: [],
+        recents_cleared_at: Date.now()
+    };
+    if (saved.last_stop && saved.last_stop.stop_id && !isPresetFavorite(saved.last_stop.stop_id, saved.last_stop.lines, saved.last_stop.quai)) {
+        patch.last_stop = null;
+    }
+    if (saved.stop_id && !isPresetFavorite(saved.stop_id, saved.lines || null, null)) {
+        patch.stop_id = null;
+        patch.stop_name = null;
+        patch.lines = null;
+    }
+    updateSavedState(patch);
+
+    if (currentFilteredStopId) return;
+
+    const clearBtn = event && event.currentTarget ? event.currentTarget : document.querySelector('.home-clear-recents-btn');
+    const sectionBlock = clearBtn ? clearBtn.closest('.home-section-block') : null;
+    if (!sectionBlock) {
+        renderHomeScreen();
+        return;
+    }
+
+    const cards = Array.from(sectionBlock.querySelectorAll('.home-stop-card'));
+    if (cards.length === 0) {
+        animateRemoveElement(sectionBlock, () => sectionBlock.remove());
+        return;
+    }
+
+    cards.forEach((card, i) => {
+        setTimeout(() => {
+            animateRemoveElement(card, () => {
+                if (!sectionBlock.querySelector('.home-stop-card:not([data-removing="1"])')) {
+                    animateRemoveElement(sectionBlock, () => sectionBlock.remove());
+                }
+            });
+        }, i * 55);
+    });
+};
+
+
+function animateRemoveElement(el, onDone) {
+    if (!el || !el.isConnected) {
+        if (typeof onDone === 'function') onDone();
+        return;
+    }
+    if (el.dataset.removing === '1') return;
+    el.dataset.removing = '1';
+
+    const startHeight = el.getBoundingClientRect().height;
+    el.style.boxSizing = 'border-box';
+    el.style.overflow = 'hidden';
+    el.style.maxHeight = `${startHeight}px`;
+    el.style.opacity = '1';
+    el.style.transform = 'translateY(0) scale(1)';
+    el.style.transition = 'opacity 200ms ease, transform 220ms ease, max-height 240ms cubic-bezier(0.22, 1, 0.36, 1), margin 240ms cubic-bezier(0.22, 1, 0.36, 1), padding 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+
+    void el.offsetHeight;
+
+    requestAnimationFrame(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-6px) scale(0.97)';
+        el.style.maxHeight = '0px';
+        el.style.marginTop = '0px';
+        el.style.marginBottom = '0px';
+        el.style.paddingTop = '0px';
+        el.style.paddingBottom = '0px';
+    });
+
+    let finished = false;
+    const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (typeof onDone === 'function') onDone();
+    };
+
+    el.addEventListener('transitionend', (ev) => {
+        if (ev.target === el && (ev.propertyName === 'max-height' || ev.propertyName === 'opacity')) {
+            finish();
+        }
+    });
+    setTimeout(finish, 280);
+}
+
+function renderHomeScreen() {
+    const container = document.getElementById('stop-schedule-container');
+    if (!container) return;
+
+    const favorites = getFavoritesFromState();
+    const recents = getRecentsFromState();
+
+    let html = `<div class="home-sections-wrap">`;
+
+    if (favorites.length > 0) {
+        html += `
+            <div class="home-section-block">
+                <div class="home-section-label">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="none" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                    </svg>
+                    <span>Arrêts favoris</span>
+                </div>
+                <div class="home-cards-stack">
+        `;
+
+        const savedQuaisCache = getSavedState().stop_quais_cache || {};
+        favorites.forEach((fav, idx) => {
+            const safeId = fav.stop_id.replace(/'/g, "\\'");
+            const safeName = (fav.stop_name || '').replace(/'/g, "\\'");
+            const safeLines = (fav.lines || '').replace(/'/g, "\\'");
+            const safeFavQuai = ((fav.quai === 'q0' || fav.quai === 'q1') ? fav.quai : '').replace(/'/g, "\\'");
+            const hasTwoQuais = Array.isArray(savedQuaisCache[fav.stop_id]) && savedQuaisCache[fav.stop_id].length === 2;
+            const previewDomId = `preview-fav-${idx}`;
+            html += `
+                <div class="home-stop-card" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeFavQuai}')">
+                    <div class="home-card-top">
+                        <div class="home-card-heading">
+                            <span class="home-card-title">${fav.stop_name}</span>
+                            <span class="home-card-commune" data-commune-stop="${fav.stop_id}">${fav.commune || ''}</span>
+                        </div>
+                        <button type="button" class="home-card-star-btn is-active" onclick="toggleFavoritePreset('${safeId}', '${safeName}', '${safeLines}', event, '${safeFavQuai}')" title="Retirer des favoris" aria-label="Retirer des favoris">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="home-card-badges-row">
+                        ${renderHomeQuaiBadgeHtml('fav', idx, fav.quai, hasTwoQuais)}
+                        ${renderPresetFilterPills(fav.stop_id, fav.lines)}
+                    </div>
+                    <div class="home-card-preview" id="${previewDomId}">Chargement des prochains passages…</div>
+                </div>
+            `;
+        });
+
+        html += `</div></div>`;
+    }
+
+    const visibleRecents = recents.filter(r => r && r.stop_id && !isExactFavoriteConfig(r.stop_id, r.lines, r.quai));
+    const hasSavedStops = visibleRecents.length > 0 || favorites.length > 0;
+    const nearbyBtnHtml = hasSavedStops ? '' : `
+            <button type="button" onclick="openNearbyModal()" class="btn-display">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                    <circle cx="12" cy="10" r="3"></circle>
+                </svg>
+                <span>Se localiser</span>
+            </button>`;
+    if (visibleRecents.length > 0) {
+        const savedQuaisRec = getSavedState().stop_quais_cache || {};
+        html += `
+            <div class="home-section-block">
+                <div class="home-section-label">
+                    <div class="home-section-label-left">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="1 4 1 10 7 10"></polyline>
+                            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+                        </svg>
+                        <span>Récents</span>
+                    </div>
+                    <button type="button" class="home-clear-recents-btn" onclick="clearRecentStops(event)" title="Vider les récents" aria-label="Vider les récents">Effacer</button>
+                </div>
+                <div class="home-cards-stack">
+        `;
+
+        visibleRecents.forEach((rec, idx) => {
+            const safeId = rec.stop_id.replace(/'/g, "\\'");
+            const safeName = (rec.stop_name || '').replace(/'/g, "\\'");
+            const safeLines = (rec.lines || '').replace(/'/g, "\\'");
+            const safeRecQuai = ((rec.quai === 'q0' || rec.quai === 'q1') ? rec.quai : '').replace(/'/g, "\\'");
+            const isFav = isPresetFavorite(rec.stop_id, rec.lines, rec.quai);
+            const hasTwoQuais = Array.isArray(savedQuaisRec[rec.stop_id]) && savedQuaisRec[rec.stop_id].length === 2;
+            const previewDomId = `preview-rec-${idx}`;
+            html += `
+                <div class="home-stop-card" onclick="openPresetStop('${safeId}', '${safeName}', '${safeLines}', '${safeRecQuai}')">
+                    <div class="home-card-top">
+                        <div class="home-card-heading">
+                            <span class="home-card-title">${rec.stop_name}</span>
+                            <span class="home-card-commune" data-commune-stop="${rec.stop_id}">${rec.commune || ''}</span>
+                        </div>
+                        <button type="button" class="home-card-star-btn${isFav ? ' is-active' : ''}" onclick="toggleFavoritePreset('${safeId}', '${safeName}', '${safeLines}', event, '${safeRecQuai}')" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}" aria-label="Favori">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="${isFav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="home-card-badges-row">
+                        ${renderHomeQuaiBadgeHtml('rec', idx, rec.quai, hasTwoQuais)}
+                        ${renderPresetFilterPills(rec.stop_id, rec.lines)}
+                    </div>
+                    <div class="home-card-preview" id="${previewDomId}">Chargement des prochains passages…</div>
+                </div>
+            `;
+        });
+
+        html += `</div></div>`;
+    }
+
+    html += `
+        <div class="home-actions-stack">${nearbyBtnHtml}
+            <button type="button" class="btn-help-home" onclick="openHelpModal()">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span>Comment ça marche ?</span>
+            </button>
+        </div>
+    </div>`;
+
+    container.innerHTML = html;
+    refreshHomePreviews();
+}
+
+async function refreshHomePreviews() {
+    if (currentFilteredStopId) return;
+    const favorites = getFavoritesFromState();
+    const recents = getRecentsFromState();
+    const visibleRecents = recents.filter(r => r && r.stop_id && !isExactFavoriteConfig(r.stop_id, r.lines, r.quai));
+
+    const uniqueStopIds = new Set();
+    visibleRecents.forEach(r => {
+        if (r && r.stop_id) uniqueStopIds.add(r.stop_id);
+    });
+    favorites.forEach(f => {
+        if (f && f.stop_id) uniqueStopIds.add(f.stop_id);
+    });
+
+    if (uniqueStopIds.size === 0) return;
+
+    const schedulesByStop = new Map();
+    const communesByStop = new Map();
+    const quaisByStop = new Map();
+    await Promise.all(Array.from(uniqueStopIds).map(async (sid) => {
+        try {
+            const res = await fetch(`/api/stop_schedules/${encodeURIComponent(sid)}`);
+            syncServerUpdatedAt(res);
+            const rawComm = res.headers.get('X-Stop-Commune');
+            if (rawComm) {
+                communesByStop.set(sid, decodeURIComponent(rawComm));
+            }
+            const rawQuais = res.headers.get('X-Stop-Quais');
+            if (rawQuais) {
+                try {
+                    const parsedQ = JSON.parse(decodeURIComponent(rawQuais));
+                    if (Array.isArray(parsedQ) && parsedQ.length === 2) {
+                        quaisByStop.set(sid, parsedQ);
+                    }
+                } catch (e) {}
+            }
+            if (res.ok) {
+                const data = await res.json();
+                schedulesByStop.set(sid, Array.isArray(data) ? data : []);
+            }
+        } catch (e) {
+            schedulesByStop.set(sid, []);
+        }
+    }));
+
+    if (communesByStop.size > 0) {
+        const curSaved = getSavedState();
+        const nextCache = Object.assign({}, curSaved.stop_commune_cache || {});
+        let mutated = false;
+        communesByStop.forEach((cVal, sid) => {
+            if (cVal && nextCache[sid] !== cVal) {
+                nextCache[sid] = cVal;
+                mutated = true;
+            }
+            document.querySelectorAll(`.home-card-commune[data-commune-stop="${CSS.escape(sid)}"]`).forEach(el => {
+                if (cVal && el.textContent !== cVal) el.textContent = cVal;
+            });
+        });
+        const favsList = Array.isArray(curSaved.favorites) ? curSaved.favorites.map(f => {
+            if (f && communesByStop.get(f.stop_id) && f.commune !== communesByStop.get(f.stop_id)) {
+                mutated = true;
+                return Object.assign({}, f, { commune: communesByStop.get(f.stop_id) });
+            }
+            return f;
+        }) : curSaved.favorites;
+        let lastObj = curSaved.last_stop;
+        if (lastObj && communesByStop.get(lastObj.stop_id) && lastObj.commune !== communesByStop.get(lastObj.stop_id)) {
+            mutated = true;
+            lastObj = Object.assign({}, lastObj, { commune: communesByStop.get(lastObj.stop_id) });
+        }
+        if (mutated) {
+            updateSavedState({ stop_commune_cache: nextCache, favorites: favsList, last_stop: lastObj });
+        }
+    }
+
+    if (currentFilteredStopId) return;
+
+    if (quaisByStop.size > 0) {
+        const curSavedQ = getSavedState();
+        const nextQCache = Object.assign({}, curSavedQ.stop_quais_cache || {});
+        let qMutated = false;
+        quaisByStop.forEach((qArr, sid) => {
+            if (JSON.stringify(nextQCache[sid]) !== JSON.stringify(qArr)) {
+                nextQCache[sid] = qArr;
+                qMutated = true;
+            }
+        });
+        if (qMutated) {
+            updateSavedState({ stop_quais_cache: nextQCache });
+            if (!document.querySelector('.home-stop-card[data-removing="1"], .home-section-block[data-removing="1"]')) {
+                renderHomeScreen();
+                return;
+            }
+        }
+    }
+
+    const formatPreviewHtml = (schedules, linesParam, quaiMode = null, stopIdForQuai = null) => {
+        const filterMap = parseLinesToMap(linesParam);
+        const qList = stopIdForQuai ? (quaisByStop.get(stopIdForQuai) || (getSavedState().stop_quais_cache && getSavedState().stop_quais_cache[stopIdForQuai]) || []) : [];
+        let activeQId = null;
+        if (qList.length === 2 && (quaiMode === 'q0' || quaiMode === 'q1')) {
+            activeQId = quaiMode === 'q0' ? qList[0] : qList[1];
+        }
+        const nowSec = Date.now() / 1000;
+        const upcoming = schedules
+            .filter(s => {
+                if (activeQId && (s.stop_id || '').trim() !== activeQId) return false;
+                return scheduleMatchesFilterMap(s, filterMap);
+            })
+            .map(s => Math.max(0, Math.round((getRealArrivalTimestamp(s) - nowSec) / 60)))
+            .slice(0, 2);
+
+        if (upcoming.length === 0) {
+            return 'Aucun passage prévu prochainement';
+        }
+        const parts = upcoming.map(m => m === 0 ? '<strong>imminent</strong>' : `<strong>${m} min</strong>`);
+        return `Prochains passages : ${parts.join(' • ')}`;
+    };
+
+    visibleRecents.forEach((rec, idx) => {
+        const el = document.getElementById(`preview-rec-${idx}`);
+        if (el) {
+            el.innerHTML = formatPreviewHtml(schedulesByStop.get(rec.stop_id) || [], rec.lines, rec.quai, rec.stop_id);
+        }
+    });
+
+    favorites.forEach((fav, idx) => {
+        const el = document.getElementById(`preview-fav-${idx}`);
+        if (el) {
+            el.innerHTML = formatPreviewHtml(schedulesByStop.get(fav.stop_id) || [], fav.lines, fav.quai, fav.stop_id);
+        }
+    });
+}
+
+// --- GÉOLOCALISATION 100 % LOCALE & MODALES ---
+
+let stopsGeoCatalogCache = null;
+const GEO_CACHE_NAME = 'tisseo-nano-geo-v1';
+const NEARBY_RESULTS_LIMIT = 8;
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const r = 6371.0;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function decodeStopsGeoPayload(raw) {
+    if (!raw || !Array.isArray(raw.r) || !Array.isArray(raw.s)) return [];
+    const routes = raw.r.map(([route_short_name, route_color, route_text_color]) => ({
+        route_short_name,
+        route_color,
+        route_text_color
+    }));
+    return raw.s.map(([stop_id, stop_name, lat, lon, rIdx]) => ({
+        stop_id,
+        stop_name,
+        lat,
+        lon,
+        routes: Array.isArray(rIdx) ? rIdx.map(i => routes[i]).filter(Boolean) : []
+    }));
+}
+
+async function getStopsGeoCatalog() {
+    if (stopsGeoCatalogCache) return stopsGeoCatalogCache;
+
+    if ('caches' in window) {
+        try {
+            const cache = await caches.open(GEO_CACHE_NAME);
+            const cachedResp = await cache.match('/api/stops_geo');
+            if (cachedResp) {
+                const raw = await cachedResp.json();
+                stopsGeoCatalogCache = decodeStopsGeoPayload(raw);
+                // Rafraîchissement discret en arrière-plan
+                fetch('/api/stops_geo').then(fresh => {
+                    if (fresh.ok) cache.put('/api/stops_geo', fresh);
+                }).catch(() => {});
+                return stopsGeoCatalogCache;
+            }
+        } catch (e) {}
+    }
+
+    const res = await fetch('/api/stops_geo');
+    syncServerUpdatedAt(res);
+        if (!res.ok) throw new Error('Catalogue des arrêts indisponible');
+    const resClone = res.clone();
+    const raw = await res.json();
+    stopsGeoCatalogCache = decodeStopsGeoPayload(raw);
+
+    if ('caches' in window) {
+        caches.open(GEO_CACHE_NAME)
+            .then(cache => cache.put('/api/stops_geo', resClone))
+            .catch(() => {});
+    }
+    return stopsGeoCatalogCache;
+}
 
 function formatNearbyDistance(distanceKm) {
     const val = parseFloat(distanceKm);
@@ -547,7 +1477,7 @@ window.openNearbyModal = function() {
         <div class="nearby-status">
             <p>Recherche de votre position…</p>
             <small>(Veuillez accepter la demande de géolocalisation)</small>
-            <small class="nearby-privacy-note">Aucune donnée n'est collectée ni conservée.</small>
+            <small class="nearby-privacy-note">Votre position reste 100 % sur votre appareil et n'est jamais envoyée au serveur.</small>
         </div>
         ${renderSkeleton(6)}
     `;
@@ -557,22 +1487,33 @@ window.openNearbyModal = function() {
         return;
     }
 
+    // Téléchargement du catalogue en parallèle de l'acquisition GPS
+    const catalogPromise = getStopsGeoCatalog();
+
     navigator.geolocation.getCurrentPosition(async (position) => {
         const lat = position.coords.latitude;
         const lon = position.coords.longitude;
 
         try {
-            const res = await fetch(`/api/nearby_stops?lat=${lat}&lon=${lon}&limit=20`);
-            const stops = await res.json();
+            const catalog = await catalogPromise;
+            const nearest = catalog
+                .map(s => ({
+                    stop_id: s.stop_id,
+                    stop_name: s.stop_name,
+                    routes: s.routes,
+                    distance: haversineKm(lat, lon, s.lat, s.lon)
+                }))
+                .sort((a, b) => a.distance - b.distance)
+                .slice(0, NEARBY_RESULTS_LIMIT);
 
-            if (!Array.isArray(stops) || stops.length === 0) {
+            if (nearest.length === 0) {
                 resultsDiv.innerHTML = '<div class="nearby-status">Aucun arrêt trouvé à proximité.</div>';
                 return;
             }
 
             let html = '';
-            stops.forEach(s => {
-                const safeName = s.stop_name.replace(/'/g, "\\'");
+            nearest.forEach(s => {
+                const safeName = s.stop_name.replace(/'/g, "\'");
                 const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0
                     ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>`
                     : '';
@@ -598,16 +1539,16 @@ window.openNearbyModal = function() {
         }
     }, (error) => {
         resultsDiv.innerHTML = `<div class="nearby-status is-error">Erreur de géolocalisation : ${error.message}</div>`;
-    }, { timeout: 10000 });
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
 };
 
 window.closeNearbyModal = function() {
     const modal = document.getElementById('nearby-modal');
     if (modal) modal.style.display = 'none';
     const input = document.getElementById('stop-search-input');
-    const titleEl = document.getElementById('selected-stop-title');
-    if (input && input.value.trim() === '' && currentFilteredStopId && titleEl && titleEl.textContent) {
-        showStopTitleHeader(titleEl.textContent);
+    if (input && input.value.trim() === '' && currentFilteredStopId) {
+        const searchBox = document.getElementById('stop-search-box');
+        if (searchBox) searchBox.style.display = 'none';
     }
 };
 
@@ -629,7 +1570,6 @@ window.closeHelpModal = function() {
     if (modal) modal.style.display = 'none';
 };
 
-// Fermer les modales si on clique à l'extérieur ou avec Échap
 window.onclick = function(event) {
     const nearbyModal = document.getElementById('nearby-modal');
     const helpModal = document.getElementById('help-modal');
@@ -643,24 +1583,17 @@ document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
         window.closeDisplayAlertsDrawer();
         const helpModal = document.getElementById('help-modal');
-        if (helpModal && helpModal.style.display === 'block') {
-            window.closeHelpModal();
-        }
+        if (helpModal && helpModal.style.display === 'block') window.closeHelpModal();
         const nearbyModal = document.getElementById('nearby-modal');
-        if (nearbyModal && nearbyModal.style.display === 'block') {
-            window.closeNearbyModal();
-        }
+        if (nearbyModal && nearbyModal.style.display === 'block') window.closeNearbyModal();
         const tlModal = document.getElementById('timeline-modal');
-        if (tlModal && tlModal.style.display === 'block') {
-            window.closeTimelineModal();
-        }
+        if (tlModal && tlModal.style.display === 'block') window.closeTimelineModal();
     }
 });
 
 window.openDisplayAlertsDrawer = function() {
     if (selectedAlertFilters.size > 0 && getFilteredAlertsList().length === 0) {
         selectedAlertFilters.clear();
-        visibleAlertsLimit = INITIAL_ALERTS_LIMIT;
         renderAlertFilterBadges();
         window.filterAlerts();
     }
@@ -671,16 +1604,6 @@ window.openDisplayAlertsDrawer = function() {
     drawer.classList.add('is-open');
     backdrop.classList.add('is-open');
     drawer.setAttribute('aria-hidden', 'false');
-};
-
-window.toggleDisplayAlertsDrawer = function() {
-    const drawer = document.getElementById('display-alerts-drawer');
-    if (!drawer) return;
-    if (drawer.classList.contains('is-open')) {
-        window.closeDisplayAlertsDrawer();
-    } else {
-        window.openDisplayAlertsDrawer();
-    }
 };
 
 window.closeDisplayAlertsDrawer = function() {
@@ -696,53 +1619,38 @@ function updateSearchInputActions(hasText) {
     const clearBtn = document.getElementById('clear-stop-input');
     const nearbyBtn = document.getElementById('nearby-search-btn');
     if (clearBtn) clearBtn.style.display = hasText ? 'inline-flex' : 'none';
-    if (nearbyBtn) nearbyBtn.style.display = (!hasText && currentFilteredStopId) ? 'inline-flex' : 'none';
+    if (nearbyBtn) nearbyBtn.style.display = hasText ? 'none' : 'inline-flex';
 }
 
-function showStopTitleHeader(stopName) {
+function showStopViewHeader(stopName, commune = '') {
     const searchBox = document.getElementById('stop-search-box');
-    const header = document.getElementById('selected-stop-header');
+    const topHeader = document.getElementById('stop-top-header');
     const titleEl = document.getElementById('selected-stop-title');
-    const headerHelpBtn = document.getElementById('btn-header-help');
-    const headerSearchBtn = document.getElementById('btn-header-search');
-    const panelSearch = document.querySelector('.panel-search');
-    const logoWrap = document.getElementById('empty-state-logo-wrap');
-    if (!header || !titleEl) return;
+    const subtitleEl = document.getElementById('selected-stop-subtitle');
+    const panelSearch = document.getElementById('panel-search');
+    const brandWrap = document.getElementById('empty-state-brand');
 
-    if (logoWrap) logoWrap.style.display = 'none';
+    if (brandWrap) brandWrap.style.display = 'none';
     if (searchBox) {
         searchBox.style.display = 'none';
         searchBox.classList.remove('is-reopening');
     }
-    titleEl.textContent = stopName;
-    header.style.display = 'flex';
-    header.classList.remove('is-appearing');
-    void header.offsetWidth;
-    header.classList.add('is-appearing');
-
-    if (headerHelpBtn) headerHelpBtn.style.display = 'inline-flex';
-    if (headerSearchBtn) headerSearchBtn.style.display = 'inline-flex';
+    if (titleEl) titleEl.textContent = stopName;
+    if (subtitleEl) subtitleEl.textContent = commune || '';
+    if (topHeader) topHeader.style.display = 'flex';
     if (panelSearch) {
         panelSearch.classList.remove('is-empty');
         panelSearch.classList.add('has-selected-stop');
     }
+    updateFavoriteHeaderButton();
 }
 
 window.reopenStopSearch = function() {
     const searchBox = document.getElementById('stop-search-box');
-    const header = document.getElementById('selected-stop-header');
-    const headerHelpBtn = document.getElementById('btn-header-help');
-    const headerSearchBtn = document.getElementById('btn-header-search');
-    const panelSearch = document.querySelector('.panel-search');
     const input = document.getElementById('stop-search-input');
     const list = document.getElementById('stop-results');
 
-    if (header) header.style.display = 'none';
-    if (headerHelpBtn) headerHelpBtn.style.display = 'none';
-    if (headerSearchBtn) headerSearchBtn.style.display = 'none';
-    if (panelSearch) panelSearch.classList.remove('has-selected-stop');
     if (list) list.style.display = 'none';
-
     if (searchBox) {
         searchBox.style.display = 'flex';
         searchBox.classList.remove('is-reopening');
@@ -766,113 +1674,75 @@ window.clearSearchInputText = function() {
     }
     updateSearchInputActions(false);
     if (list) list.style.display = 'none';
-
-    if (!currentFilteredStopId) {
-        window.clearStopSelection();
-    }
 };
 
 window.handleStopSearchKeydown = function(event) {
     if (event.key !== 'Escape') return;
     const input = document.getElementById('stop-search-input');
-    const titleEl = document.getElementById('selected-stop-title');
     if (input && input.value !== '') {
         window.clearSearchInputText();
-    } else if (currentFilteredStopId && titleEl && titleEl.textContent) {
-        showStopTitleHeader(titleEl.textContent);
+    } else if (currentFilteredStopId) {
+        const searchBox = document.getElementById('stop-search-box');
+        if (searchBox) searchBox.style.display = 'none';
     }
 };
 
-// Clic ailleurs que dans la recherche -> retour automatique à l'arrêt sélectionné
 document.addEventListener('click', (event) => {
     const searchBox = document.getElementById('stop-search-box');
-    const headerHelpBtn = document.getElementById('btn-header-help');
     const headerSearchBtn = document.getElementById('btn-header-search');
     const nearbyModal = document.getElementById('nearby-modal');
     const helpModal = document.getElementById('help-modal');
-    const titleEl = document.getElementById('selected-stop-title');
     const input = document.getElementById('stop-search-input');
     const list = document.getElementById('stop-results');
 
     if (!searchBox || searchBox.style.display === 'none') return;
-    if (!currentFilteredStopId || !titleEl || !titleEl.textContent) return;
     if (searchBox.contains(event.target)) return;
-    if (headerHelpBtn && headerHelpBtn.contains(event.target)) return;
     if (headerSearchBtn && headerSearchBtn.contains(event.target)) return;
     if (nearbyModal && nearbyModal.style.display === 'block') return;
     if (helpModal && helpModal.style.display === 'block') return;
 
     if (list) list.style.display = 'none';
-    if (input) input.value = '';
-    updateSearchInputActions(false);
-    showStopTitleHeader(titleEl.textContent);
+    if (currentFilteredStopId) {
+        if (input) input.value = '';
+        updateSearchInputActions(false);
+        searchBox.style.display = 'none';
+    }
 });
 
 window.clearStopSelection = function() {
     const searchBox = document.getElementById('stop-search-box');
-    const header = document.getElementById('selected-stop-header');
-    const headerHelpBtn = document.getElementById('btn-header-help');
-    const headerSearchBtn = document.getElementById('btn-header-search');
-    const panelSearch = document.querySelector('.panel-search');
-    const logoWrap = document.getElementById('empty-state-logo-wrap');
+    const topHeader = document.getElementById('stop-top-header');
+    const panelSearch = document.getElementById('panel-search');
+    const brandWrap = document.getElementById('empty-state-brand');
     const input = document.getElementById('stop-search-input');
     const list = document.getElementById('stop-results');
-    const container = document.getElementById('stop-schedule-container');
 
     selectedRouteFilters.clear();
     routeDirectionsMap.clear();
     currentFilteredStopId = null;
+    currentFilteredStopName = '';
     currentStopRouteNames.clear();
 
-    if (header) header.style.display = 'none';
-    if (headerHelpBtn) headerHelpBtn.style.display = 'none';
-    if (headerSearchBtn) headerSearchBtn.style.display = 'none';
+    if (topHeader) topHeader.style.display = 'none';
     if (panelSearch) {
         panelSearch.classList.remove('has-selected-stop');
         panelSearch.classList.add('is-empty');
     }
-    if (logoWrap) logoWrap.style.display = 'flex';
+    if (brandWrap) brandWrap.style.display = 'flex';
     if (searchBox) searchBox.style.display = 'flex';
     if (input) input.value = '';
     updateSearchInputActions(false);
     if (list) list.style.display = 'none';
 
     selectedAlertFilters.clear();
-    visibleAlertsLimit = INITIAL_ALERTS_LIMIT;
     renderAlertFilterBadges();
     window.filterAlerts();
 
     updateURLParam('stop_id', null);
     updateURLParam('stop_name', null);
     updateURLParam('lines', null);
-    updateSavedState({
-        stop_id: null,
-        stop_name: null,
-        lines: null
-    });
 
-    if (container) {
-        container.innerHTML = `
-            <div id="initial-search-prompt" class="initial-search-prompt">
-                <button onclick="openNearbyModal()" class="btn-display">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                        <circle cx="12" cy="10" r="3"></circle>
-                    </svg>
-                    <span>Se localiser</span>
-                </button>
-                <p class="empty-state-hint">Sélectionnez un arrêt pour voir les bus à venir</p>
-                <button type="button" class="btn-help-home" onclick="openHelpModal()">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
-                    <span>Comment ça marche ?</span>
-                </button>
-            </div>
-        `;
-    }
+    renderHomeScreen();
 };
 
 window.searchStops = async function() {
@@ -883,14 +1753,12 @@ window.searchStops = async function() {
 
     if (query.length < 2) {
         list.style.display = 'none';
-        if (query.length === 0 && !currentFilteredStopId) {
-            window.clearStopSelection();
-        }
         return;
     }
 
     try {
         const res = await fetch(`/api/search_stops?q=${encodeURIComponent(query)}`);
+        syncServerUpdatedAt(res);
         const stops = await res.json();
 
         if (stops.length === 0) {
@@ -902,42 +1770,90 @@ window.searchStops = async function() {
         stops.forEach(s => {
             const li = document.createElement('li');
             li.className = 'stop-result-item';
+            const communeHtml = s.commune ? `<span class="stop-result-commune">${s.commune}</span>` : '';
             li.innerHTML = `
-                <span class="stop-result-name">${s.stop_name}</span>
+                <div class="stop-result-main">
+                    <span class="stop-result-name">${s.stop_name}</span>
+                    ${communeHtml}
+                </div>
                 ${renderStopBadges(s.routes)}
             `;
-            li.onclick = () => window.selectStop(s.stop_id, s.stop_name);
+            li.onclick = () => window.selectStop(s.stop_id, s.stop_name, false, s.commune || '');
             list.appendChild(li);
         });
         list.style.display = 'block';
     } catch (e) { console.error(e); }
 };
 
-window.selectStop = async function(stopId, stopName) {
+function renderIndexDepartureCards(schedules) {
+    let html = `<div class="departures-cards-list">`;
+    schedules.forEach(s => {
+        const delayHtml = renderDelayBadge(s.delay);
+        const waitInfo = formatWaitSubtitle(s);
+        const safeDest = s.last_stop_name.replace(/'/g, "\\'");
+        const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
+        const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
+
+        html += `
+            <div class="departure-card${waitInfo.imminent ? ' is-imminent' : ''}" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" data-stop-id="${(s.stop_id || '').replace(/"/g, '&quot;')}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                <span class="badge dep-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
+                <div class="dep-card-main">
+                    <div class="dep-card-dest">${s.last_stop_name}</div>
+                    <div class="dep-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                </div>
+                <div class="dep-card-right">
+                    <span class="dep-card-time">${formatTime(s.arrival_time)}</span>
+                    ${delayHtml}
+                </div>
+            </div>
+        `;
+    });
+    html += `</div><div id="schedules-more-container"></div>`;
+    return html;
+}
+
+function renderStopAlertPreviewCard() {
+    const relevant = allAlerts.filter(a => currentStopRouteNames.has(a.route_name));
+    if (relevant.length === 0) return '';
+    const first = relevant[0];
+    const extraCount = relevant.length > 1 ? ` (+${relevant.length - 1})` : '';
+    return '';
+}
+
+window.selectStop = async function(stopId, stopName, preserveFilters = false, stopCommune = '') {
     const isNewStop = currentFilteredStopId !== stopId;
-    const hadPreviousStop = currentFilteredStopId !== null;
-    if (isNewStop) {
-        if (hadPreviousStop) {
-            selectedRouteFilters.clear();
-            updateURLParam('lines', null);
-        }
-        routeDirectionsMap.clear();
-        currentFilteredStopId = stopId;
+    if (!preserveFilters) {
+        selectedRouteFilters.clear();
+        selectedQuaiMode = 'all';
+        updateURLParam('lines', null);
+        updateURLParam('quai', null);
+    } else if (isNewStop) {
+        selectedRouteFilters.clear();
+        updateURLParam('lines', null);
     }
+    if (isNewStop) {
+        routeDirectionsMap.clear();
+    }
+    currentFilteredStopId = stopId;
+    currentFilteredStopName = stopName;
     visibleSchedulesLimit = INITIAL_SCHEDULES_LIMIT;
 
     document.getElementById('stop-results').style.display = 'none';
     document.getElementById('stop-search-input').value = '';
     updateSearchInputActions(false);
 
-    showStopTitleHeader(stopName);
+    showStopViewHeader(stopName, stopCommune);
 
+    const initialLinesParam = serializeRouteFilters();
     updateURLParam('stop_id', stopId);
     updateURLParam('stop_name', stopName);
     updateSavedState({
-        stop_id: stopId,
-        stop_name: stopName,
-        lines: serializeRouteFilters() || null
+        last_stop: {
+            stop_id: stopId,
+            stop_name: stopName,
+            lines: initialLinesParam || null,
+            updated_at: Date.now()
+        }
     });
 
     const container = document.getElementById('stop-schedule-container');
@@ -948,6 +1864,12 @@ window.selectStop = async function(stopId, stopName) {
             fetch(`/api/stop_schedules/${stopId}`),
             fetchStopRoutes(stopId)
         ]);
+        syncStopQuaisFromHeader(res);
+        const rawCommune = res.headers.get('X-Stop-Commune');
+        if (rawCommune) {
+            const subtitleEl = document.getElementById('selected-stop-subtitle');
+            if (subtitleEl) subtitleEl.textContent = decodeURIComponent(rawCommune);
+        }
         const schedules = await res.json();
         syncRouteDirections(stopRoutes, schedules);
 
@@ -958,97 +1880,108 @@ window.selectStop = async function(stopId, stopName) {
         );
         if (isNewStop) {
             selectedAlertFilters = new Set(currentStopRouteNames);
-            visibleAlertsLimit = INITIAL_ALERTS_LIMIT;
             renderAlertFilterBadges();
             window.filterAlerts();
         }
 
-        const initialLinesParam = serializeRouteFilters();
         const displayHref = initialLinesParam
             ? `/display/${stopId}?lines=${encodeURIComponent(initialLinesParam)}`
             : `/display/${stopId}`;
 
         const stopHeaderHtml = `
             <div class="selected-stop-bar">
+                ${renderQuaiCycleButtonHtml()}
                 <div class="selected-stop-routes">
                     ${renderStopBadges(stopRoutes, true)}
                 </div>
                 <a href="${displayHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
-                        <line x1="7" y1="8.5" x2="8.5" y2="8.5"></line>
-                        <line x1="11.5" y1="8.5" x2="17" y2="8.5"></line>
-                        <line x1="7" y1="12" x2="8.5" y2="12"></line>
-                        <line x1="11.5" y1="12" x2="17" y2="12"></line>
-                        <line x1="7" y1="15.5" x2="8.5" y2="15.5"></line>
-                        <line x1="11.5" y1="15.5" x2="17" y2="15.5"></line>
+                    <svg class="tisseo-board-svg" viewBox="0 0 32 24" width="32" height="24" aria-hidden="true">
+                        <rect x="1.5" y="1.5" width="29" height="21" fill="#f7c815" stroke="#1b264f" stroke-width="1.3"></rect>
+                        <line x1="3.8" y1="6.8" x2="14.2" y2="6.8" stroke="#1b264f" stroke-width="1.75" stroke-linecap="square"></line>
+                        <path d="M23.0 1.5 A4.2 4.2 0 1 0 30.2 6.8" fill="none" stroke="#1b264f" stroke-width="1.0" stroke-linecap="square"></path>
+                        <text x="26.4" y="5.5" transform="translate(26.4, 5.5) scale(0.85, 1.25) translate(-26.4, -5.5)" text-anchor="middle" font-size="2.7" font-weight="800" font-family="system-ui, -apple-system, sans-serif" fill="#1b264f">BUS</text>
+                        <rect x="3.2" y="11.6" width="25.6" height="7.8" fill="#14131c"></rect>
+                        <g opacity="0.62">
+                            <line x1="5.2" y1="13.6" x2="7.4" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="9.2" y1="13.6" x2="19.2" y2="13.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="23.8" y1="13.6" x2="26.8" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="5.2" y1="15.6" x2="7.4" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="9.2" y1="15.6" x2="17.6" y2="15.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="24.4" y1="15.6" x2="26.8" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="5.2" y1="17.6" x2="7.4" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="9.2" y1="17.6" x2="16.2" y2="17.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+                            <line x1="23.2" y1="17.6" x2="26.8" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+                        </g>
+                        <rect x="2.2" y="20.1" width="27.6" height="1.7" fill="#1b264f"></rect>
                     </svg>
                 </a>
             </div>
         `;
 
+        const footerHtml = `<div class="stop-panel-footer">${formatServerUpdatedLabel()}</div>`;
+
         if (schedules.length === 0) {
             container.innerHTML = `
                 ${stopHeaderHtml}
-                <p style="color: var(--text-muted); text-align: center;">Aucun bus prévu à cet arrêt dans les prochaines heures.</p>
+                <p style="color: var(--text-muted); text-align: center; padding: 24px 0;">Aucun bus prévu à cet arrêt dans les prochaines heures.</p>
+                ${footerHtml}
             `;
             applyRouteFilter();
             return;
         }
 
-        let html = `
-            ${stopHeaderHtml}
-            <div class="table-wrapper">
-                <table class="arrival-table">
-                    <thead>
-                        <tr>
-                            <th>Ligne</th>
-                            <th>Direction</th>
-                            <th style="text-align: right;">Passage</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-        `;
-
-        schedules.forEach(s => {
-            const delayHtml = renderDelayBadge(s.delay);
-            const imminent = isImminent(s.arrival_time);
-            const safeDest = s.last_stop_name.replace(/'/g, "\\'");
-            const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
-            const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
-            html += `
-                <tr data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" style="cursor: pointer;" title="Suivre le bus en direct">
-                    <td><span class="badge${imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span></td>
-                    <td${imminent ? ' class="dest-imminent"' : ''}>${s.last_stop_name}</td>
-                    <td style="text-align: right;"><span class="time-wrap">${delayHtml}<strong>${formatTime(s.arrival_time)}</strong></span></td>
-                </tr>
-            `;
-        });
-
-        html += '</tbody></table></div><div id="schedules-more-container"></div>';
-        container.innerHTML = html;
+        container.innerHTML = stopHeaderHtml + renderIndexDepartureCards(schedules) + footerHtml;
+        updateQuaiButtonsUI();
         applyRouteFilter();
-    } catch (e) { container.innerHTML = '<p style="color: red;">Erreur de chargement des horaires.</p>'; }
+        recordRecentStopConfig(stopId, stopName, serializeRouteFilters() || null, getCurrentActiveQuaiParam());
+    } catch (e) {
+        container.innerHTML = '<p style="color: #ff8fa3; text-align: center;">Erreur de chargement des horaires.</p>';
+    }
 };
+
+async function refreshActiveIndexSchedules() {
+    if (!currentFilteredStopId) {
+        refreshHomePreviews();
+        return;
+    }
+    try {
+        const res = await fetch(`/api/stop_schedules/${currentFilteredStopId}`);
+        syncServerUpdatedAt(res);
+        syncStopQuaisFromHeader(res);
+        const schedules = await res.json();
+        syncRouteDirections(null, schedules);
+
+        const listEl = document.querySelector('#stop-schedule-container .departures-cards-list');
+        if (!listEl || schedules.length === 0) return;
+
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = renderIndexDepartureCards(schedules);
+        const newList = wrapper.querySelector('.departures-cards-list');
+        if (newList) {
+            listEl.replaceWith(newList);
+            applyRouteFilter();
+        }
+        updateAllServerFooters();
+    } catch (e) {
+        // Silencieux en arrière-plan
+    }
+}
 
 async function initDashboard() {
     const params = new URLSearchParams(window.location.search);
-    const saved = getSavedState();
-
-    let stopParam = params.get('stop_id');
-    let stopNameParam = params.get('stop_name');
-    let linesParam = params.get('lines');
-
-    if (!stopParam && currentFilteredStopId === null && saved.stop_id) {
-        stopParam = saved.stop_id;
-        stopNameParam = saved.stop_name || `Arrêt ${stopParam}`;
-        if (!linesParam && saved.lines) {
-            linesParam = saved.lines;
+    const stopParam = params.get('stop_id');
+    const stopNameParam = params.get('stop_name');
+    const linesParam = params.get('lines');
+    const quaiParam = params.get('quai');
+    if (quaiParam === 'q0' || quaiParam === 'q1' || quaiParam === 'all') {
+        selectedQuaiMode = quaiParam;
+    } else {
+        const savedLast = getLastStopFromState();
+        if (savedLast && savedLast.stop_id === stopParam && (savedLast.quai === 'q0' || savedLast.quai === 'q1')) {
+            selectedQuaiMode = savedLast.quai;
+        } else {
+            selectedQuaiMode = 'all';
         }
-    }
-
-    if (linesParam && currentFilteredStopId === null) {
-        parseRouteFiltersParam(linesParam);
     }
 
     try {
@@ -1056,27 +1989,24 @@ async function initDashboard() {
         allAlerts = await alertsRes.json();
         allAlerts.forEach((a, idx) => { a._idx = idx; });
         renderAlertFilterBadges();
-        window.filterAlerts(); 
-    } catch (e) { 
-        document.getElementById('alerts-container').innerHTML = "Erreur de chargement des alertes."; 
+        window.filterAlerts();
+    } catch (e) {
+        const alertsDiv = document.getElementById('alerts-container');
+        if (alertsDiv) alertsDiv.innerHTML = "Erreur de chargement des alertes.";
     }
 
     if (stopParam) {
-        window.selectStop(stopParam, stopNameParam || `Arrêt ${stopParam}`);
+        parseRouteFiltersParam(linesParam || '');
+        window.selectStop(stopParam, stopNameParam || `Arrêt ${stopParam}`, true);
+    } else if (!currentFilteredStopId) {
+        renderHomeScreen();
     }
 }
 
 function initIndex() {
-    const headerLink = document.querySelector('.panel-header-link');
-    if (headerLink) {
-        headerLink.addEventListener('click', (event) => {
-            event.preventDefault();
-            window.clearStopSelection();
-        });
-    }
-
     initDashboard();
-    setInterval(initDashboard, 600000); 
+    setInterval(refreshActiveIndexSchedules, 30000);
+    setInterval(initDashboard, 600000);
 }
 
 
@@ -1098,30 +2028,53 @@ async function fetchSchedulesDisplay() {
 
     try {
         const res = await fetch(`/api/stop_schedules/${stopId}`);
+        syncServerUpdatedAt(res);
+        syncStopQuaisFromHeader(res);
         const schedules = await res.json();
         syncRouteDirections(null, schedules);
-        const tbody = document.getElementById('schedules-body');
-        
-        if (!tbody) return;
+        updateAllServerFooters();
+        const container = document.getElementById('schedules-body');
+        if (!container) return;
 
         if (schedules.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: #777; padding: 50px;">Aucun passage prévu pour le moment.</td></tr>';
+            container.innerHTML = '<div style="text-align: center; color: var(--text-muted); padding: 50px 20px; background: rgba(255,255,255,0.04); border-radius: 16px;">Aucun passage prévu pour le moment.</div>';
             return;
         }
 
-        tbody.innerHTML = '';
-        schedules.forEach(s => {
+        const headerRight = document.querySelector('.display-header-right');
+        if (headerRight && !headerRight.querySelector('.btn-quai-cycle')) {
+            headerRight.insertAdjacentHTML('afterbegin', renderQuaiCycleButtonHtml());
+        }
+        updateQuaiButtonsUI();
+
+        const activeQuaiId = getActiveQuaiStopId();
+        const visibleSchedules = activeQuaiId
+            ? schedules.filter(s => (s.stop_id || '').trim() === activeQuaiId)
+            : schedules;
+
+        container.innerHTML = '';
+        visibleSchedules.forEach(s => {
             const delayHtml = renderDelayBadge(s.delay);
-            const imminent = isImminent(s.arrival_time);
+            const waitInfo = formatWaitSubtitle(s);
             const safeDest = s.last_stop_name.replace(/'/g, "\\'");
             const safeDir = (s.direction_id || '').replace(/"/g, '&quot;');
             const safeAttrDest = s.last_stop_name.replace(/"/g, '&quot;');
-            tbody.innerHTML += `
-                <tr data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" style="cursor: pointer;" title="Suivre le bus en direct">
-                    <td><span class="badge${imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span></td>
-                    <td${imminent ? ' class="dest-imminent"' : ''}>${s.last_stop_name}</td>
-                    <td style="text-align: right;" class="time-col"><span class="time-wrap">${delayHtml}<span>${formatTime(s.arrival_time)}</span></span></td>
-                </tr>
+            const statusHtml = delayHtml || `<span class="status-ontime-pill">À l'heure</span>`;
+
+            container.innerHTML += `
+                <div class="board-card" data-route="${s.route_name}" data-dir="${safeDir}" data-dest="${safeAttrDest}" onclick="openTimeline('${s.trip_id}', '${s.route_name}', '${s.route_color}', '${s.route_text_color}', '${safeDest}')" title="Suivre le véhicule">
+                    <div class="board-card-left">
+                        <span class="badge board-card-badge${waitInfo.imminent ? ' badge-imminent' : ''}" style="background-color: #${s.route_color}; color: #${s.route_text_color};">${s.route_name}</span>
+                        <div class="board-card-info">
+                            <div class="board-card-dest">${s.last_stop_name}</div>
+                            <div class="board-card-sub${waitInfo.imminent ? ' is-imminent' : ''}">${waitInfo.text}</div>
+                        </div>
+                    </div>
+                    <div class="board-card-right">
+                        <span class="board-card-time">${formatTime(s.arrival_time)}</span>
+                        <div class="board-status-slot">${statusHtml}</div>
+                    </div>
+                </div>
             `;
         });
         applyRouteFilter();
@@ -1133,6 +2086,7 @@ let displayAlertsInitialized = false;
 async function fetchDisplayAlerts() {
     try {
         const res = await fetch('/api/alerts');
+        syncServerUpdatedAt(res);
         allAlerts = await res.json();
         allAlerts.forEach((a, idx) => { a._idx = idx; });
         if (!displayAlertsInitialized && currentStopRouteNames.size > 0) {
@@ -1181,11 +2135,25 @@ function initDisplay() {
         const displayLines = saved.display_lines || {};
         if (displayLines[stopId]) {
             linesParam = displayLines[stopId];
-        } else if (saved.stop_id === stopId && saved.lines) {
-            linesParam = saved.lines;
+        } else {
+            const lastStop = getLastStopFromState();
+            if (lastStop && lastStop.stop_id === stopId && lastStop.lines) {
+                linesParam = lastStop.lines;
+            }
         }
     }
 
+    const quaiParam = params.get('quai');
+    if (quaiParam === 'q0' || quaiParam === 'q1' || quaiParam === 'all') {
+        selectedQuaiMode = quaiParam;
+    } else {
+        const savedLast = getLastStopFromState();
+        if (savedLast && savedLast.stop_id === stopId && (savedLast.quai === 'q0' || savedLast.quai === 'q1')) {
+            selectedQuaiMode = savedLast.quai;
+        } else {
+            selectedQuaiMode = 'all';
+        }
+    }
     parseRouteFiltersParam(linesParam);
 
     setInterval(updateClock, 1000);
@@ -1199,7 +2167,7 @@ function initDisplay() {
 }
 
 // ==========================================
-// --- TIMELINE EN DIRECT ---
+// --- TIMELINE ---
 // ==========================================
 let timelineInterval = null;
 let timelineSyncInterval = null;
@@ -1233,17 +2201,11 @@ const BUS_SVG_TOPDOWN = `
     </defs>
 
     <g filter="url(#tisseo-bus-shadow)">
-        <!-- Rétroviseurs extérieurs (avant = bas) -->
         <path d="M 6 112 L 1.5 114.5 L 1.5 118.5 L 6 117 Z" fill="#1c202b" stroke="#474d5e" stroke-width="0.5"/>
         <path d="M 50 112 L 54.5 114.5 L 54.5 118.5 L 50 117 Z" fill="#1c202b" stroke="#474d5e" stroke-width="0.5"/>
-
-        <!-- Jupe extérieure bleu Tisséo -->
         <rect x="5" y="3" width="46" height="128" rx="6.5" fill="#1b3275"/>
-
-        <!-- Carrosserie & toit blanc principal -->
         <rect x="6.5" y="4.5" width="43" height="124" rx="5.5" fill="url(#tisseo-roof-grad)"/>
 
-        <!-- Livrée Tisséo latérale (vagues jaunes & filets bleus visibles sur les bordures) -->
         <path d="M 6.5,24 C 9.5,32 9,44 6.5,52 L 6.5,64 C 10,54 10,38 6.5,24 Z" fill="#f1b412"/>
         <path d="M 49.5,26 C 46.5,34 47,46 49.5,54 L 49.5,66 C 46,56 46,40 49.5,26 Z" fill="#f1b412"/>
         <path d="M 6.5,72 C 9.5,80 9,92 6.5,100 L 6.5,107 C 9.5,98 9.5,84 6.5,72 Z" fill="#f1b412"/>
@@ -1251,7 +2213,6 @@ const BUS_SVG_TOPDOWN = `
         <line x1="7.5" y1="18" x2="7.5" y2="108" stroke="#1b3275" stroke-width="0.7" opacity="0.75"/>
         <line x1="48.5" y1="18" x2="48.5" y2="108" stroke="#1b3275" stroke-width="0.7" opacity="0.75"/>
 
-        <!-- Grilles d'aération moteur arrière (haut) -->
         <rect x="11" y="7" width="34" height="12" rx="2" fill="#e5e4ee" stroke="#c8c7d4" stroke-width="0.6"/>
         <rect x="14" y="9.5" width="12" height="7" rx="1" fill="#c7c6d4"/>
         <rect x="30" y="9.5" width="12" height="7" rx="1" fill="#c7c6d4"/>
@@ -1262,14 +2223,11 @@ const BUS_SVG_TOPDOWN = `
         <line x1="31" y1="13" x2="41" y2="13" stroke="#5c6070" stroke-width="0.7"/>
         <line x1="31" y1="14.8" x2="41" y2="14.8" stroke="#5c6070" stroke-width="0.7"/>
 
-        <!-- Lanterneau arrière -->
         <rect x="20" y="22" width="16" height="10" rx="2" fill="#d5d4e0" stroke="#b5b4c2" stroke-width="0.6"/>
         <rect x="22" y="24" width="12" height="6" rx="1.2" fill="#3a3f4d"/>
 
-        <!-- Carénage central GNV (réservoirs gaz naturel) -->
         <rect x="11" y="36" width="34" height="51" rx="4" fill="url(#tisseo-gnv-grad)" stroke="#c7c6d4" stroke-width="0.8"/>
         <line x1="28" y1="37" x2="28" y2="86" stroke="#d5d4e0" stroke-width="0.8"/>
-        <!-- Bandes bleues et marquages latéraux GNV -->
         <rect x="13" y="39" width="2.4" height="45" rx="1" fill="#1b3275"/>
         <rect x="40.6" y="39" width="2.4" height="45" rx="1" fill="#1b3275"/>
         <rect x="16.2" y="42" width="1.2" height="39" fill="#f1b412"/>
@@ -1277,22 +2235,17 @@ const BUS_SVG_TOPDOWN = `
         <text x="19.5" y="46" font-family="sans-serif" font-size="2.3" font-weight="bold" fill="#1b3275" transform="rotate(90 19.5 46)">Ce bus roule au gaz naturel</text>
         <text x="36.5" y="77" font-family="sans-serif" font-size="2.3" font-weight="bold" fill="#1b3275" transform="rotate(-90 36.5 77)">Ce bus roule au gaz naturel</text>
 
-        <!-- Lanterneau avant -->
         <rect x="20" y="91" width="16" height="10" rx="2" fill="#d5d4e0" stroke="#b5b4c2" stroke-width="0.6"/>
         <rect x="22" y="93" width="12" height="6" rx="1.2" fill="#3a3f4d"/>
 
-        <!-- Casquette aérodynamique avant (Heuliez GX 317 GNV) -->
         <path d="M 8 106 Q 28 108.5 48 106 L 49 114 Q 28 116.5 7 114 Z" fill="#ffffff" stroke="#d0cfdc" stroke-width="0.7"/>
         <path d="M 11 108.5 Q 28 110.5 45 108.5" stroke="#1b3275" stroke-width="0.9" fill="none"/>
 
-        <!-- Pare-brise panoramique avant -->
         <path d="M 7.5 114 Q 28 116.5 48.5 114 L 46.5 124.5 Q 28 126.5 9.5 124.5 Z" fill="url(#tisseo-windshield-grad)"/>
-        <!-- Reflet pare-brise & essuie-glaces -->
         <path d="M 12 116 L 23 116.8 L 19 123.5 L 10.5 123 Z" fill="#ffffff" opacity="0.12"/>
         <line x1="16" y1="124" x2="26" y2="122" stroke="#111" stroke-width="0.9" stroke-linecap="round"/>
         <line x1="40" y1="124" x2="30" y2="122" stroke="#111" stroke-width="0.9" stroke-linecap="round"/>
 
-        <!-- Calandre & pare-chocs avant bleu Tisséo + phares -->
         <path d="M 8 124.5 Q 28 126.8 48 124.5 L 47 130.5 Q 28 132.5 9 130.5 Z" fill="#1b3275"/>
         <rect x="10.5" y="128.2" width="4.5" height="1.6" rx="0.6" fill="#fff7d6"/>
         <rect x="41" y="128.2" width="4.5" height="1.6" rx="0.6" fill="#fff7d6"/>
@@ -1325,14 +2278,14 @@ function injectTimelineModal() {
                     <div id="timeline-container" class="timeline-stage">
                         <div id="timeline-content" class="timeline-stops-col"></div>
                         <div id="timeline-road" class="timeline-road-lane" aria-hidden="true">
-                            <div class="road-chevrons road-chevrons-top">
+                            <div class="road-chevrons road-chevrons-top" style="display: none;">
                                 <span></span><span></span>
                             </div>
                             <div id="timeline-bus" style="display: none;">
                                 <div class="bus-halo"></div>
                                 ${BUS_SVG_TOPDOWN}
                             </div>
-                            <div class="road-chevrons road-chevrons-bottom">
+                            <div class="road-chevrons road-chevrons-bottom" style="display: none;">
                                 <span></span><span></span>
                             </div>
                         </div>
@@ -1352,7 +2305,7 @@ function injectTimelineModal() {
                 </button>
 
                 <div id="timeline-footer" class="timeline-modal-footer">
-                    Mis à jour à l'instant • Données temps réel Tisséo
+                    ${formatServerUpdatedLabel()}
                 </div>
             </div>
         </div>
@@ -1375,6 +2328,7 @@ window.openTimeline = async function(tripId, route, color, text, dest) {
 
     document.getElementById('timeline-content').innerHTML = '<p class="timeline-loading">Localisation du bus…</p>';
     document.getElementById('timeline-bus').style.display = 'none';
+    document.querySelectorAll('#timeline-road .road-chevrons').forEach(el => { el.style.display = 'none'; });
 
     await renderTimelineData();
 
@@ -1417,6 +2371,7 @@ async function renderTimelineData() {
     if (!currentTripId) return;
     try {
         const res = await fetch(`/api/trip/${currentTripId}`);
+        syncServerUpdatedAt(res);
         const stops = await res.json();
         if (stops.length === 0) return;
 
@@ -1530,11 +2485,7 @@ async function renderTimelineData() {
             }
         }
 
-        const footerEl = document.getElementById('timeline-footer');
-        if (footerEl) {
-            const nowStr = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-            footerEl.textContent = `Mis à jour à ${nowStr} • Données temps réel Tisséo`;
-        }
+        updateAllServerFooters();
 
         if (!isRebuild && anchorIndex !== -1) {
             const anchorEl = document.getElementById(`tl-stop-${anchorIndex}`);
@@ -1582,14 +2533,33 @@ function updateBusPosition() {
 
     if (found) {
         const busHeight = 92;
+        const isInitial = busEl.style.display === 'none';
+        const topChev = roadEl ? roadEl.querySelector('.road-chevrons-top') : null;
+        const botChev = roadEl ? roadEl.querySelector('.road-chevrons-bottom') : null;
+
+        if (isInitial) {
+            busEl.style.transition = 'none';
+            if (topChev) topChev.style.transition = 'none';
+            if (botChev) botChev.style.transition = 'none';
+        }
+
         busEl.style.display = 'flex';
         busEl.style.top = `${busY - (busHeight / 2)}px`;
 
-        if (roadEl) {
-            const topChev = roadEl.querySelector('.road-chevrons-top');
-            const botChev = roadEl.querySelector('.road-chevrons-bottom');
-            if (topChev) topChev.style.top = `${Math.max(8, busY - (busHeight / 2) - 42)}px`;
-            if (botChev) botChev.style.top = `${busY + (busHeight / 2) + 14}px`;
+        if (topChev) {
+            topChev.style.display = 'flex';
+            topChev.style.top = `${Math.max(8, busY - (busHeight / 2) - 42)}px`;
+        }
+        if (botChev) {
+            botChev.style.display = 'flex';
+            botChev.style.top = `${busY + (busHeight / 2) + 14}px`;
+        }
+
+        if (isInitial) {
+            void busEl.offsetHeight;
+            busEl.style.transition = '';
+            if (topChev) topChev.style.transition = '';
+            if (botChev) botChev.style.transition = '';
         }
 
         if (busIsCentered) {

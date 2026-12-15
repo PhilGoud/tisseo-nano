@@ -1,3 +1,4 @@
+from urllib.parse import quote as _url_quote
 import re
 import os
 import time
@@ -43,12 +44,29 @@ STOPS_FILE = os.path.join(DATA_DIR, "stops.txt")
 ROUTES_FILE = os.path.join(DATA_DIR, "routes.txt")
 TRIPS_FILE = os.path.join(DATA_DIR, "trips.txt")
 STOP_TIMES_FILE = os.path.join(DATA_DIR, "stop_times.txt")
+COMMUNES_GEOJSON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "communes_31.geojson")
 
-numeric_log_level = getattr(logging, LOG_LEVEL, logging.INFO)
+# Configuration No-Log : aucun journal d'accès HTTP, aucune IP ni donnée utilisateur
+class _NoClientDataFilter(logging.Filter):
+    _BLOCKED_TOKENS = ('"GET ', '"POST ', '"HEAD ', 'lat=', 'lon=', 'stop_schedules', 'search_stops')
+    def filter(self, record):
+        msg = record.getMessage()
+        return not any(tok in msg for tok in self._BLOCKED_TOKENS)
+
+numeric_log_level = getattr(logging, LOG_LEVEL, logging.ERROR)
 logging.basicConfig(level=numeric_log_level, format='%(asctime)s - %(message)s')
+for _handler in logging.root.handlers:
+    _handler.addFilter(_NoClientDataFilter())
+
+_werkzeug_logger = logging.getLogger('werkzeug')
+_werkzeug_logger.disabled = True
+_werkzeug_logger.propagate = False
+
 logger = logging.getLogger(__name__)
+logger.addFilter(_NoClientDataFilter())
 
 app = Flask(__name__)
+app.config['TEMPLATES_AUTO_RELOAD'] = True
 
 _rt_update_lock = threading.Lock()
 _static_loaded = False
@@ -76,7 +94,8 @@ def init_db():
                 location_type TEXT, 
                 parent_station TEXT, 
                 platform_code TEXT, 
-                wheelchair_boarding TEXT
+                wheelchair_boarding TEXT,
+                commune TEXT
             );
             CREATE TABLE IF NOT EXISTS routes_info (
                 route_id TEXT PRIMARY KEY,
@@ -167,18 +186,43 @@ def _pick_canonical_id(stop_ids):
 def merge_similar_stops(conn, max_distance_km=0.5):
     cur = conn.cursor()
     cur.execute('CREATE TABLE IF NOT EXISTS stop_merges (raw_stop_id TEXT PRIMARY KEY, canonical_stop_id TEXT, canonical_stop_name TEXT, distance_km REAL, merged_at INTEGER)')
-    rows = cur.execute("SELECT stop_id, stop_name, stop_lat, stop_lon FROM stops_info WHERE stop_name IS NOT NULL AND TRIM(stop_name)!=''").fetchall()
-    by_key = {}
-    for sid, sname, lat_r, lon_r in rows:
-        k = _stop_merge_key(sname)
-        if not k:
+    cur.execute('DELETE FROM stop_merges')
+
+    raw_rows = cur.execute(
+        "SELECT stop_id, stop_name, stop_lat, stop_lon, parent_station FROM stops_info WHERE stop_name IS NOT NULL AND TRIM(stop_name)!=''"
+    ).fetchall()
+
+    child_coords = defaultdict(list)
+    for sid, _, lat_r, lon_r, parent_r in raw_rows:
+        p_id = (parent_r or '').strip()
+        if not p_id:
             continue
+        try:
+            if lat_r not in (None, '') and lon_r not in (None, ''):
+                child_coords[p_id].append((float(lat_r), float(lon_r)))
+        except (ValueError, TypeError):
+            pass
+
+    rows = []
+    for sid, sname, lat_r, lon_r, parent_r in raw_rows:
         try:
             lat = float(lat_r) if lat_r not in (None, '') else None
             lon = float(lon_r) if lon_r not in (None, '') else None
         except (ValueError, TypeError):
             lat = lon = None
-        by_key.setdefault(k, []).append((sid, sname.strip(), lat, lon))
+        if (lat is None or lon is None) and sid in child_coords:
+            pts = child_coords[sid]
+            lat = sum(x[0] for x in pts) / len(pts)
+            lon = sum(x[1] for x in pts) / len(pts)
+        rows.append((sid, sname, lat, lon, (parent_r or '').strip()))
+
+    by_key = {}
+    for sid, sname, lat, lon, parent_id in rows:
+        k = _stop_merge_key(sname)
+        if not k:
+            continue
+        by_key.setdefault(k, []).append((sid, sname.strip(), lat, lon, parent_id))
+
     now_ts = int(time.time())
     merged_cnt = 0
     for _, items in by_key.items():
@@ -189,16 +233,20 @@ def merge_similar_stops(conn, max_distance_km=0.5):
             placed = False
             for cl in clusters:
                 anc = cl[0][0]
+                same_station = (
+                    (item[4] and (item[4] == anc[0] or item[4] == anc[4]))
+                    or (anc[4] and anc[4] == item[0])
+                )
+                if same_station:
+                    cl.append((item, 0.0))
+                    placed = True
+                    break
                 if anc[2] is not None and anc[3] is not None and item[2] is not None and item[3] is not None:
                     d = _haversine_km(anc[2], anc[3], item[2], item[3])
                     if d <= max_distance_km:
                         cl.append((item, round(d, 4)))
                         placed = True
                         break
-                else:
-                    cl.append((item, None))
-                    placed = True
-                    break
             if not placed:
                 clusters.append([(item, 0.0)])
         for cl in clusters:
@@ -210,17 +258,15 @@ def merge_similar_stops(conn, max_distance_km=0.5):
             for m, dist_km in cl:
                 cur.execute('UPDATE stops_info SET stop_name = ? WHERE stop_id = ?', (canon_name, m[0]))
                 if m[1] != canon_name:
-                    cur.execute('INSERT OR REPLACE INTO stop_merges (raw_stop_id, canonical_stop_id, canonical_stop_name, distance_km, merged_at) VALUES (?, ?, ?, ?, ?)', (m[0], canon_id, canon_name, dist_km, now_ts))
+                    cur.execute(
+                        'INSERT OR REPLACE INTO stop_merges (raw_stop_id, canonical_stop_id, canonical_stop_name, distance_km, merged_at) VALUES (?, ?, ?, ?, ?)',
+                        (m[0], canon_id, canon_name, dist_km, now_ts)
+                    )
                     merged_cnt += 1
 
     init_stops = []
     full_stops = []
-    for sid, sname, lat_r, lon_r in rows:
-        try:
-            lat = float(lat_r) if lat_r not in (None, "") else None
-            lon = float(lon_r) if lon_r not in (None, "") else None
-        except (ValueError, TypeError):
-            lat = lon = None
+    for sid, sname, lat, lon, _ in rows:
         nn = re.sub(r"\s+", " ", remove_accents(sname)).strip()
         m = re.match(r"^([a-z])\.(?:\s*([a-z])\.)?\s+(.+)$", nn)
         if m:
@@ -242,7 +288,10 @@ def merge_similar_stops(conn, max_distance_km=0.5):
                 if d <= max_distance_km:
                     canon = cur.execute("SELECT canonical_stop_id,canonical_stop_name FROM stop_merges WHERE raw_stop_id=?", (fsid,)).fetchone()
                     csid, cname = canon if canon else (fsid, fname)
-                    cur.execute("INSERT OR REPLACE INTO stop_merges (raw_stop_id,canonical_stop_id,canonical_stop_name,distance_km,merged_at) VALUES (?,?,?,?,?)", (isid, csid, cname, round(d, 4), now_ts))
+                    cur.execute(
+                        "INSERT OR REPLACE INTO stop_merges (raw_stop_id,canonical_stop_id,canonical_stop_name,distance_km,merged_at) VALUES (?,?,?,?,?)",
+                        (isid, csid, cname, round(d, 4), now_ts)
+                    )
                     merged_cnt += 1
 
     conn.commit()
@@ -428,6 +477,62 @@ def load_stop_routes(conn):
     except Exception as e:
         logger.error(f"Erreur lors du chargement de stop_routes : {e}")
 
+def _point_in_ring(lon, lat, ring):
+    inside = False
+    n = len(ring)
+    if n < 3:
+        return False
+    x1, y1 = ring[0][0], ring[0][1]
+    for i in range(1, n + 1):
+        x2, y2 = ring[i % n][0], ring[i % n][1]
+        if ((y1 > lat) != (y2 > lat)) and (lon < (x2 - x1) * (lat - y1) / ((y2 - y1) or 1e-15) + x1):
+            inside = not inside
+        x1, y1 = x2, y2
+    return inside
+
+def _build_commune_resolver():
+    if not os.path.exists(COMMUNES_GEOJSON_FILE):
+        return lambda lat, lon: ""
+    try:
+        with open(COMMUNES_GEOJSON_FILE, encoding="utf-8") as f:
+            gj = json.load(f)
+    except Exception as e:
+        logger.warning(f"Impossible de charger {COMMUNES_GEOJSON_FILE} : {e}")
+        return lambda lat, lon: ""
+
+    entries = []
+    for feat in gj.get("features", []):
+        props = feat.get("properties") or {}
+        name = (props.get("nom") or props.get("name") or "").strip()
+        geom = feat.get("geometry") or {}
+        gtype = geom.get("type")
+        coords = geom.get("coordinates") or []
+        if not name or not coords:
+            continue
+        polys = [coords] if gtype == "Polygon" else (coords if gtype == "MultiPolygon" else [])
+        for poly in polys:
+            if not poly or not poly[0]:
+                continue
+            outer = poly[0]
+            holes = poly[1:]
+            lons = [pt[0] for pt in outer]
+            lats = [pt[1] for pt in outer]
+            entries.append((min(lons), min(lats), max(lons), max(lats), outer, holes, name))
+
+    def resolve(lat_raw, lon_raw):
+        try:
+            lat = float(lat_raw)
+            lon = float(lon_raw)
+        except (ValueError, TypeError):
+            return ""
+        for min_x, min_y, max_x, max_y, outer, holes, name in entries:
+            if min_x <= lon <= max_x and min_y <= lat <= max_y:
+                if _point_in_ring(lon, lat, outer) and not any(_point_in_ring(lon, lat, h) for h in holes):
+                    return name
+        return ""
+
+    return resolve
+
 def load_static_data():
     with sqlite3.connect(DB_FILE) as conn:
         cur = conn.cursor()
@@ -435,6 +540,7 @@ def load_static_data():
         if cur.fetchone()[0] == 0 and os.path.exists(STOPS_FILE):
             logger.info("▶ Ingestion des stops depuis stops.txt...")
             try:
+                resolve_commune = _build_commune_resolver()
                 with open(STOPS_FILE, mode='r', encoding='utf-8-sig') as f:
                     reader = csv.DictReader(f)
                     stops_data = [(
@@ -446,12 +552,13 @@ def load_static_data():
                         row.get('location_type', ''),
                         row.get('parent_station', ''),
                         row.get('platform_code', ''),
-                        row.get('wheelchair_boarding', '')
+                        row.get('wheelchair_boarding', ''),
+                        resolve_commune(row.get('stop_lat', ''), row.get('stop_lon', ''))
                     ) for row in reader]
                     cur.executemany("""
                         INSERT OR REPLACE INTO stops_info 
-                        (stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, platform_code, wheelchair_boarding)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, platform_code, wheelchair_boarding, commune)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, stops_data)
                 conn.commit()
                 logger.info("✔ Ingestion des stops terminée !")
@@ -495,76 +602,198 @@ def load_static_data():
         if sr_count == 0 or srd_count == 0:
             load_stop_routes(sr_conn)
 
+def _parse_gtfs_rt_payload(conn, data):
+    c = conn.cursor()
+    parsed_alerts = []
+    parsed_trips = []
+    parsed_stops = []
+
+    if not isinstance(data, dict):
+        return parsed_alerts, parsed_trips, parsed_stops
+
+    entities = data.get('entity')
+    if not isinstance(entities, list):
+        return parsed_alerts, parsed_trips, parsed_stops
+
+    seen_alert_ids = set()
+    seen_trip_ids = set()
+
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+
+        if 'alert' in entity and isinstance(entity['alert'], dict):
+            alert = entity['alert']
+            aid = str(entity.get('id') or '').strip()
+            if not aid or aid in seen_alert_ids:
+                continue
+            seen_alert_ids.add(aid)
+            informed = alert.get('informed_entity') or [{}]
+            first_inf = informed[0] if isinstance(informed, list) and informed and isinstance(informed[0], dict) else {}
+            route_id = str(first_inf.get('route_id') or 'Global')
+            hdr_trans = (alert.get('header_text') or {}).get('translation') or [{}]
+            desc_trans = (alert.get('description_text') or {}).get('translation') or [{}]
+            header = str((hdr_trans[0] if isinstance(hdr_trans, list) and hdr_trans else {}).get('text') or 'Info')
+            desc = str((desc_trans[0] if isinstance(desc_trans, list) and desc_trans else {}).get('text') or '')
+            severity = alert.get('severity_level', 0)
+            parsed_alerts.append((aid, route_id, header, desc, severity))
+
+        elif 'trip_update' in entity and isinstance(entity['trip_update'], dict):
+            tu = entity['trip_update']
+            trip_info = tu.get('trip') if isinstance(tu.get('trip'), dict) else {}
+            trip_id = str(trip_info.get('trip_id') or '').strip()
+            if not trip_id or trip_id in seen_trip_ids:
+                continue
+            seen_trip_ids.add(trip_id)
+
+            route_id = str(trip_info.get('route_id') or 'Inconnue')
+            vehicle_obj = tu.get('vehicle') if isinstance(tu.get('vehicle'), dict) else {}
+            vehicle_id = str(vehicle_obj.get('id') or 'Inconnu')
+            rt_dir = trip_info.get('direction_id')
+            direction_id = str(rt_dir).strip() if rt_dir is not None and str(rt_dir).strip() != '' else ''
+            if not direction_id:
+                res_dir = c.execute("SELECT direction_id FROM trip_directions WHERE trip_id = ?", (trip_id,)).fetchone()
+                if res_dir and res_dir[0] is not None:
+                    direction_id = str(res_dir[0]).strip()
+
+            raw_updates = tu.get('stop_time_update')
+            stop_updates = raw_updates if isinstance(raw_updates, list) else []
+            last_stop_id = ''
+            if stop_updates and isinstance(stop_updates[-1], dict):
+                last_stop_id = str(stop_updates[-1].get('stop_id') or '')
+
+            last_stop_name = "Terminus inconnu"
+            if last_stop_id:
+                res = c.execute("SELECT stop_name FROM stops_info WHERE stop_id = ?", (last_stop_id,)).fetchone()
+                if res and res[0]:
+                    last_stop_name = res[0]
+
+            parsed_trips.append((trip_id, route_id, vehicle_id, last_stop_name, direction_id))
+
+            for stop in stop_updates:
+                if not isinstance(stop, dict):
+                    continue
+                stop_id = str(stop.get('stop_id') or '')
+                if not stop_id:
+                    continue
+                arr_obj = stop.get('arrival') if isinstance(stop.get('arrival'), dict) else {}
+                arr_time = arr_obj.get('time', 0)
+                delay = arr_obj.get('delay', 0)
+                stop_seq = stop.get('stop_sequence', 0)
+                parsed_stops.append((trip_id, stop_seq, stop_id, arr_time, delay))
+
+    return parsed_alerts, parsed_trips, parsed_stops
+
 def populate_rt_db(data):
     with sqlite3.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.executescript('DELETE FROM alerts; DELETE FROM trips; DELETE FROM stops;')
-        
-        for entity in data.get('entity', []):
-            if 'alert' in entity:
-                alert = entity['alert']
-                route_id = alert.get('informed_entity', [{}])[0].get('route_id', 'Global')
-                header = alert.get('header_text', {}).get('translation', [{}])[0].get('text', 'Info')
-                desc = alert.get('description_text', {}).get('translation', [{}])[0].get('text', '')
-                c.execute("INSERT OR REPLACE INTO alerts VALUES (?, ?, ?, ?, ?)", (entity['id'], route_id, header, desc, alert.get('severity_level', 0)))
-            
-            elif 'trip_update' in entity:
-                tu = entity['trip_update']
-                trip_info = tu.get('trip', {})
-                trip_id = trip_info.get('trip_id')
-                if trip_id:
-                    route_id = trip_info.get('route_id', 'Inconnue')
-                    vehicle_id = tu.get('vehicle', {}).get('id', 'Inconnu')
-                    rt_dir = trip_info.get('direction_id')
-                    direction_id = str(rt_dir).strip() if rt_dir is not None and str(rt_dir).strip() != '' else ''
-                    if not direction_id:
-                        res_dir = c.execute("SELECT direction_id FROM trip_directions WHERE trip_id = ?", (trip_id,)).fetchone()
-                        if res_dir and res_dir[0] is not None:
-                            direction_id = str(res_dir[0]).strip()
-                    
-                    stop_updates = tu.get('stop_time_update', [])
-                    last_stop_id = str(stop_updates[-1].get('stop_id', '')) if stop_updates else ''
-                    
-                    last_stop_name = "Terminus inconnu"
-                    if last_stop_id:
-                        res = c.execute("SELECT stop_name FROM stops_info WHERE stop_id = ?", (last_stop_id,)).fetchone()
-                        if res and res[0]:
-                            last_stop_name = res[0]
+        parsed_alerts, parsed_trips, parsed_stops = _parse_gtfs_rt_payload(conn, data)
 
-                    c.execute(
-                        "INSERT OR REPLACE INTO trips (trip_id, route_id, vehicle_id, last_stop_name, direction_id) VALUES (?, ?, ?, ?, ?)",
-                        (trip_id, route_id, vehicle_id, last_stop_name, direction_id)
-                    )
-                    
-                    for stop in stop_updates:
-                        stop_id = str(stop.get('stop_id', ''))
-                        arr_time = stop.get('arrival', {}).get('time', 0)
-                        delay = stop.get('arrival', {}).get('delay', 0)
-                        c.execute("INSERT INTO stops VALUES (?, ?, ?, ?, ?)", (trip_id, stop.get('stop_sequence', 0), stop_id, arr_time, delay))
-        conn.commit()
+        existing_alerts_count = c.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+        existing_trips_count = c.execute("SELECT COUNT(*) FROM trips").fetchone()[0]
+
+        if not parsed_alerts and not parsed_trips:
+            raise ValueError("Flux GTFS-RT vide ou sans entités exploitables (conservation des données existantes).")
+
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if parsed_alerts:
+                c.execute("DELETE FROM alerts")
+                c.executemany("INSERT OR REPLACE INTO alerts VALUES (?, ?, ?, ?, ?)", parsed_alerts)
+            elif existing_alerts_count > 0:
+                logger.warning(f"Flux RT sans alertes ({existing_alerts_count} alertes en base conservées).")
+
+            if parsed_trips:
+                c.execute("DELETE FROM trips")
+                c.execute("DELETE FROM stops")
+                c.executemany(
+                    "INSERT OR REPLACE INTO trips (trip_id, route_id, vehicle_id, last_stop_name, direction_id) VALUES (?, ?, ?, ?, ?)",
+                    parsed_trips
+                )
+                if parsed_stops:
+                    c.executemany("INSERT INTO stops VALUES (?, ?, ?, ?, ?)", parsed_stops)
+            elif existing_trips_count > 0:
+                logger.warning(f"Flux RT sans courses ({existing_trips_count} courses en base conservées).")
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+def _fetch_gtfs_rt_with_retry(attempts=3):
+    last_err = None
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.get(GTFS_RT_URL, timeout=HTTP_TIMEOUT)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get('entity'), list):
+                raise ValueError("Structure JSON GTFS-RT invalide")
+            return payload
+        except Exception as e:
+            last_err = e
+            if attempt < attempts:
+                delay = 1.5 * attempt
+                logger.warning(f"Tentative GTFS-RT {attempt}/{attempts} échouée ({e}), nouvel essai dans {delay:.1f}s...")
+                time.sleep(delay)
+    raise last_err
+
+def _load_cached_gtfs_rt():
+    if not os.path.exists(CACHE_FILE):
+        return None
+    try:
+        with open(CACHE_FILE, 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+        if isinstance(payload, dict) and isinstance(payload.get('entity'), list) and payload['entity']:
+            return payload
+    except Exception as e:
+        logger.warning(f"Cache GTFS-RT illisible : {e}")
+    return None
 
 def check_and_update_data():
     with _rt_update_lock:
         init_db()
         load_static_data()
-        
+
         current_time = time.time()
-        if os.path.exists(CACHE_FILE) and (current_time - os.path.getmtime(CACHE_FILE) < CACHE_DURATION):
+        cache_fresh = os.path.exists(CACHE_FILE) and (current_time - os.path.getmtime(CACHE_FILE) < CACHE_DURATION)
+
+        with sqlite3.connect(DB_FILE) as conn:
+            db_has_rt = (
+                conn.execute("SELECT COUNT(*) FROM trips").fetchone()[0] > 0
+                or conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] > 0
+            )
+
+        if cache_fresh and db_has_rt:
             return
-                
+
         logger.info("▶ Récupération temps réel en cours...")
+        data = None
+        from_cache = False
+
         try:
-            resp = requests.get(GTFS_RT_URL, timeout=HTTP_TIMEOUT)
-            resp.raise_for_status()
-            data = resp.json()
-            with open(CACHE_FILE, 'w', encoding='utf-8') as f:
+            data = _fetch_gtfs_rt_with_retry(attempts=3)
+            tmp_cache = f"{CACHE_FILE}.tmp"
+            with open(tmp_cache, 'w', encoding='utf-8') as f:
                 json.dump(data, f)
+            os.replace(tmp_cache, CACHE_FILE)
         except Exception as e:
-            logger.error(f"Erreur de téléchargement : {e}")
-            return
+            logger.error(f"Erreur de téléchargement GTFS-RT : {e}")
+            cached = _load_cached_gtfs_rt()
+            if cached is not None and not db_has_rt:
+                logger.warning("Repli sur le cache local GTFS-RT pour restaurer les données.")
+                data = cached
+                from_cache = True
+            else:
+                return
 
         try:
             populate_rt_db(data)
+            if not from_cache:
+                try:
+                    os.utime(CACHE_FILE, None)
+                except OSError:
+                    pass
             logger.info("✔ Flux Temps Réel mis à jour.")
         except Exception as e:
             logger.error(f"Erreur d'ingestion temps réel : {e}")
@@ -590,12 +819,20 @@ def query_db(query, args=(), one=False):
         rv = cur.fetchall()
         return (rv[0] if rv else None) if one else rv
 
+def _parse_stop_coords(lat_raw, lon_raw):
+    try:
+        if lat_raw not in (None, '') and lon_raw not in (None, ''):
+            return float(lat_raw), float(lon_raw)
+    except (ValueError, TypeError):
+        pass
+    return None
+
 def _resolve_stop_group_ids(stop_id):
     full_stop_id = f"stop_point:{stop_id}" if not stop_id.startswith('stop_point:') else stop_id
     area_stop_id = f"stop_area:{stop_id}" if not stop_id.startswith('stop_area:') else stop_id
 
     stop_info = query_db("""
-        SELECT stop_id, stop_name, location_type, parent_station
+        SELECT stop_id, stop_name, stop_lat, stop_lon, location_type, parent_station
         FROM stops_info
         WHERE stop_id IN (?, ?, ?)
            OR REPLACE(REPLACE(stop_id, 'stop_point:', ''), 'stop_area:', '') = ?
@@ -608,22 +845,50 @@ def _resolve_stop_group_ids(stop_id):
         stop_name = (stop_info['stop_name'] or '').strip()
         parent_id = (stop_info['parent_station'] or '').strip()
         group_parent = target_id if str(stop_info['location_type']) == '1' else parent_id
+        ref_coords = _parse_stop_coords(stop_info['stop_lat'], stop_info['stop_lon'])
+
+        if ref_coords is None and group_parent:
+            p_row = query_db(
+                "SELECT stop_lat, stop_lon FROM stops_info WHERE stop_id = ? LIMIT 1",
+                (group_parent,),
+                one=True
+            )
+            if p_row:
+                ref_coords = _parse_stop_coords(p_row['stop_lat'], p_row['stop_lon'])
 
         matched_stops = query_db("""
-            SELECT stop_id FROM stops_info
+            SELECT stop_id, stop_lat, stop_lon, parent_station FROM stops_info
             WHERE stop_id = ?
-               OR (? != '' AND parent_station = ?)
+               OR (? != '' AND (stop_id = ? OR parent_station = ?))
                OR (? != '' AND LOWER(TRIM(stop_name)) = LOWER(?))
                OR (? != '' AND parent_station IN (
                    SELECT stop_id FROM stops_info WHERE LOWER(TRIM(stop_name)) = LOWER(?)
                ))
         """, (
             target_id,
-            group_parent, group_parent,
+            group_parent, group_parent, group_parent,
             stop_name, stop_name,
             stop_name, stop_name,
         ))
-        candidate_ids = [r['stop_id'] for r in matched_stops if r['stop_id']]
+
+        for r in matched_stops:
+            sid = r['stop_id']
+            if not sid:
+                continue
+            r_parent = (r['parent_station'] or '').strip()
+            same_station = (
+                sid == target_id
+                or (group_parent != '' and (sid == group_parent or r_parent == group_parent))
+            )
+            if same_station:
+                candidate_ids.append(sid)
+                continue
+
+            if ref_coords is not None:
+                cand_coords = _parse_stop_coords(r['stop_lat'], r['stop_lon'])
+                if cand_coords is not None and _haversine_km(ref_coords[0], ref_coords[1], cand_coords[0], cand_coords[1]) <= 0.5:
+                    candidate_ids.append(sid)
+
         if target_id and target_id not in candidate_ids:
             candidate_ids.insert(0, target_id)
     else:
@@ -708,11 +973,28 @@ def get_routes_for_stop(stop_id):
         result.append(item)
     return result
 
+def get_server_updated_at():
+    for path in (CACHE_FILE, DB_FILE):
+        try:
+            if os.path.exists(path):
+                return int(os.path.getmtime(path))
+        except OSError:
+            pass
+    return int(time.time())
+
+@app.after_request
+def add_server_timestamp_header(response):
+    if request.path.startswith('/api/'):
+        response.headers['X-Data-Updated-At'] = str(get_server_updated_at())
+        if request.path != '/api/stops_geo':
+            response.headers['Cache-Control'] = 'no-store'
+    return response
+
 # --- ROUTES HTML ---
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', server_updated_at=get_server_updated_at())
 
 @app.route('/display/<path:stop_id>')
 def display_stop(stop_id):
@@ -721,7 +1003,7 @@ def display_stop(stop_id):
                          (full_stop_id, stop_id), one=True)
     stop_name = stop_info['stop_name'] if stop_info else f"Arrêt {stop_id}"
     clean_id = stop_id.replace('stop_point:', '')
-    return render_template('display.html', stop_id=clean_id, stop_name=stop_name)
+    return render_template('display.html', stop_id=clean_id, stop_name=stop_name, server_updated_at=get_server_updated_at())
 
 @app.route('/style.css')
 def serve_css():
@@ -748,6 +1030,108 @@ def serve_sw():
 @app.route('/script.js')
 def serve_script():
     return send_from_directory('.', 'script.js', mimetype='application/javascript')
+
+_stops_geo_cache = None
+
+def _build_stops_geo_payload():
+    route_rows = query_db("""
+        SELECT DISTINCT
+               sr.route_id,
+               COALESCE(r.route_short_name, REPLACE(sr.route_id, 'line:', '')) as route_short_name,
+               COALESCE(r.route_color, 'e36c0a') as route_color,
+               COALESCE(r.route_text_color, 'ffffff') as route_text_color,
+               COALESCE(r.route_type, 3) as route_type
+        FROM stop_routes sr
+        LEFT JOIN routes_info r ON sr.route_id = r.route_id
+        ORDER BY route_type, CAST(route_short_name AS INTEGER), route_short_name
+    """)
+
+    routes_list = []
+    badge_to_idx = {}
+    route_id_to_idx = {}
+    for r in route_rows:
+        sig = (r['route_short_name'], r['route_color'], r['route_text_color'])
+        idx = badge_to_idx.get(sig)
+        if idx is None:
+            idx = len(routes_list)
+            badge_to_idx[sig] = idx
+            routes_list.append([r['route_short_name'], r['route_color'], r['route_text_color']])
+        route_id_to_idx[r['route_id']] = idx
+
+    sr_map = defaultdict(set)
+    for row in query_db("SELECT stop_id, route_id FROM stop_routes"):
+        idx = route_id_to_idx.get(row['route_id'])
+        if idx is not None:
+            sr_map[row['stop_id']].add(idx)
+
+    stops_rows = query_db("""
+        SELECT stop_id, stop_name, stop_lat, stop_lon, parent_station
+        FROM stops_info
+        WHERE stop_lat IS NOT NULL AND stop_lat != ''
+          AND stop_lon IS NOT NULL AND stop_lon != ''
+          AND stop_name IS NOT NULL AND TRIM(stop_name) != ''
+    """)
+
+    by_name = defaultdict(list)
+    for s in stops_rows:
+        try:
+            lat = float(s['stop_lat'])
+            lon = float(s['stop_lon'])
+        except (ValueError, TypeError):
+            continue
+        sid = s['stop_id']
+        parent = (s['parent_station'] or '').strip()
+        r_indices = set(sr_map.get(sid, set()))
+        if parent:
+            r_indices.update(sr_map.get(parent, set()))
+        by_name[s['stop_name'].strip()].append((sid, parent, lat, lon, r_indices))
+
+    stops_list = []
+    for name, items in by_name.items():
+        clusters = []
+        for item in items:
+            placed = False
+            for cl in clusters:
+                if _haversine_km(cl[0][2], cl[0][3], item[2], item[3]) <= 0.5:
+                    cl.append(item)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([item])
+
+        for cl in clusters:
+            merged_routes = set()
+            for _, _, _, _, r_set in cl:
+                merged_routes.update(r_set)
+            if sr_map and not merged_routes:
+                continue
+
+            avg_lat = round(sum(x[2] for x in cl) / len(cl), 5)
+            avg_lon = round(sum(x[3] for x in cl) / len(cl), 5)
+
+            canon_id = None
+            for sid, parent, _, _, _ in cl:
+                if parent.startswith('stop_area:'):
+                    canon_id = parent
+                    break
+                if sid.startswith('stop_area:'):
+                    canon_id = sid
+                    break
+            if not canon_id:
+                canon_id = sorted([x[0].replace('stop_point:', '') for x in cl], key=len)[0]
+
+            stops_list.append([canon_id, name, avg_lat, avg_lon, sorted(merged_routes)])
+
+    return {'r': routes_list, 's': stops_list}
+
+@app.route('/api/stops_geo')
+def get_stops_geo():
+    global _stops_geo_cache
+    if _stops_geo_cache is None:
+        _stops_geo_cache = _build_stops_geo_payload()
+    resp = jsonify(_stops_geo_cache)
+    resp.headers['Cache-Control'] = 'public, max-age=3600'
+    return resp
 
 # --- API ---
 
@@ -818,58 +1202,19 @@ def get_trip_details(trip_id):
 
 @app.route('/api/nearby_stops')
 def get_nearby_stops():
-    lat_str = request.args.get('lat')
-    lon_str = request.args.get('lon')
-    
-    if not lat_str or not lon_str:
-        return jsonify([])
-        
-    try:
-        user_lat = float(lat_str)
-        user_lon = float(lon_str)
-    except ValueError:
-        return jsonify([])
-
-    stops = query_db("SELECT stop_id, stop_name, stop_lat, stop_lon FROM stops_info WHERE stop_lat IS NOT NULL AND stop_lat != ''")
-    
-    distances = []
-    for s in stops:
-        try:
-            s_lat = float(s['stop_lat'])
-            s_lon = float(s['stop_lon'])
-            dist = _haversine_km(user_lat, user_lon, s_lat, s_lon)
-            distances.append({
-                'stop_id': s['stop_id'].replace('stop_point:', ''),
-                'stop_name': s['stop_name'],
-                'distance': round(dist, 2)
-            })
-        except (ValueError, TypeError):
-            continue
-            
-    closest_stops = {}
-    for d in distances:
-        name = d['stop_name']
-        if name not in closest_stops or d['distance'] < closest_stops[name]['distance']:
-            closest_stops[name] = d
-            
-    sorted_stops = sorted(closest_stops.values(), key=lambda x: x['distance'])[:NEARBY_STOPS_LIMIT]
-    for item in sorted_stops:
-        item['routes'] = get_routes_for_stop(item['stop_id'])
-    return jsonify(sorted_stops)
+    return jsonify({'status': 'disabled', 'reason': 'local_client_geolocation'}), 410
 
 @app.route('/api/search_stops')
 def search_stops():
     q = request.args.get('q', '').strip()
     if len(q) < 2:
         return jsonify([])
-    
+
     clean_q = remove_accents(q)
-    pool_limit = SEARCH_LIMIT * 3
-    stops = query_db(f"""
-        SELECT REPLACE(MIN(stop_id), 'stop_point:', '') as stop_id, stop_name 
-        FROM stops_info 
-        WHERE NO_ACCENT(stop_name) LIKE ? 
-        GROUP BY stop_name
+    raw_stops = query_db("""
+        SELECT stop_id, stop_name, stop_lat, stop_lon, parent_station, commune
+        FROM stops_info
+        WHERE NO_ACCENT(stop_name) LIKE ?
         ORDER BY
             CASE
                 WHEN NO_ACCENT(stop_name) = ? THEN 0
@@ -877,19 +1222,53 @@ def search_stops():
                 ELSE 2
             END,
             stop_name
-        LIMIT {pool_limit}
+        LIMIT 300
     """, (f"%{clean_q}%", clean_q, f"{clean_q}%"))
 
+    by_name = defaultdict(list)
+    for s in raw_stops:
+        name = (s['stop_name'] or '').strip()
+        if not name:
+            continue
+        coords = _parse_stop_coords(s['stop_lat'], s['stop_lon'])
+        commune = (s['commune'] or '').strip()
+        by_name[name].append((s['stop_id'], (s['parent_station'] or '').strip(), coords, commune))
+
     result = []
-    for ix in stops:
-        row = dict(ix)
-        routes = get_routes_for_stop(row['stop_id'])
-        row['routes'] = routes
-        norm_name = remove_accents(row['stop_name'])
+    for stop_name, items in by_name.items():
+        clusters = []
+        for item in items:
+            sid, parent, coords, _ = item
+            placed = False
+            for cl in clusters:
+                same_parent = parent and any(parent == x[1] or parent == x[0] or sid == x[1] for x in cl)
+                close_geo = (
+                    coords is not None
+                    and cl[0][2] is not None
+                    and _haversine_km(cl[0][2][0], cl[0][2][1], coords[0], coords[1]) <= 0.5
+                )
+                if same_parent or close_geo:
+                    cl.append(item)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([item])
+
+        norm_name = remove_accents(stop_name)
         match_rank = 0 if norm_name == clean_q else (1 if norm_name.startswith(clean_q) else 2)
-        has_metro = 1 if any(r.get('route_type') == 1 for r in routes) else 0
-        row['_sort'] = (match_rank, -has_metro, -len(routes), norm_name)
-        result.append(row)
+
+        for cl in clusters:
+            canon_id = _pick_canonical_id([x[0] for x in cl])
+            commune = next((x[3] for x in cl if x[3]), '')
+            routes = get_routes_for_stop(canon_id)
+            has_metro = 1 if any(r.get('route_type') == 1 for r in routes) else 0
+            result.append({
+                'stop_id': canon_id,
+                'stop_name': stop_name,
+                'commune': commune,
+                'routes': routes,
+                '_sort': (match_rank, -has_metro, -len(routes), norm_name),
+            })
 
     result.sort(key=lambda x: x['_sort'])
     for r in result:
@@ -901,16 +1280,34 @@ def search_stops():
 def get_stop_routes_endpoint(stop_id):
     return jsonify(get_routes_for_stop(stop_id))
 
+def _get_stop_commune(group_ids):
+    if not group_ids:
+        return ""
+    ph = ','.join(['?'] * len(group_ids))
+    row = query_db(
+        f"SELECT commune FROM stops_info WHERE stop_id IN ({ph}) AND commune IS NOT NULL AND TRIM(commune) != '' LIMIT 1",
+        tuple(group_ids),
+        one=True
+    )
+    return (row['commune'] or '').strip() if row else ""
+
 @app.route('/api/stop_schedules/<path:stop_id>')
 def get_stop_schedules(stop_id):
     min_time = int(time.time()) - 60
     all_stop_ids = _resolve_stop_group_ids(stop_id)
+    commune = _get_stop_commune(all_stop_ids)
     if not all_stop_ids:
-        return jsonify([])
+        resp = jsonify([])
+        if commune:
+            resp.headers['X-Stop-Commune'] = _url_quote(commune)
+        return resp
 
     placeholders = ','.join(['?'] * len(all_stop_ids))
     query = f"""
-        SELECT t.trip_id, s.arrival_time, s.delay, t.last_stop_name,
+        SELECT t.trip_id, s.stop_id,
+               COALESCE(si.stop_code, '') as stop_code,
+               COALESCE(si.platform_code, '') as platform_code,
+               s.arrival_time, s.delay, t.last_stop_name,
                COALESCE(t.direction_id, '') as direction_id,
                COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) as route_name,
                COALESCE(r.route_color, 'e36c0a') as route_color,
@@ -918,6 +1315,7 @@ def get_stop_schedules(stop_id):
         FROM stops s
         JOIN trips t ON s.trip_id = t.trip_id
         LEFT JOIN routes_info r ON t.route_id = r.route_id
+        LEFT JOIN stops_info si ON s.stop_id = si.stop_id
         WHERE s.stop_id IN ({placeholders})
           AND s.arrival_time >= ?
         ORDER BY s.arrival_time ASC
@@ -935,7 +1333,20 @@ def get_stop_schedules(stop_id):
         seen.add(key)
         deduped.append(row)
 
-    return jsonify(deduped)
+    distinct_quais = []
+    seen_quais = set()
+    for item in deduped:
+        qid = (item.get('stop_id') or '').strip()
+        if qid and qid not in seen_quais:
+            seen_quais.add(qid)
+            distinct_quais.append(qid)
+
+    resp = jsonify(deduped)
+    if commune:
+        resp.headers['X-Stop-Commune'] = _url_quote(commune)
+    if len(distinct_quais) == 2:
+        resp.headers['X-Stop-Quais'] = _url_quote(json.dumps(distinct_quais))
+    return resp
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8000, debug=FLASK_DEBUG)

@@ -25,6 +25,10 @@ services:
       - SCHEDULES_LIMIT=150
     volumes:
       - ./data:/app/data
+      - ./templates:/app/templates:ro
+      - ./script.js:/app/script.js:ro
+      - ./sw.js:/app/sw.js:ro
+      - ./manifest.json:/app/manifest.json:ro
     tmpfs:
       - /app/tmp
 networks: {}
