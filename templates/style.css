@@ -2411,3 +2411,15 @@ details.is-highlighted {
 .home-card-badges-row .badge .badge-dir {
     font-size: 0.64rem;
 }
+
+
+/* Marge entre le bouton de sens et l'horloge en mode panneau */
+.display-header-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.display-header-right .btn-quai-cycle {
+    margin-right: 4px;
+}
