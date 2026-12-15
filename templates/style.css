@@ -2423,3 +2423,9 @@ details.is-highlighted {
 .display-header-right .btn-quai-cycle {
     margin-right: 4px;
 }
+
+
+/* Une seule carte favori ou récent : occupe toute la largeur de la grille */
+.home-cards-stack > .home-stop-card:only-child {
+    grid-column: 1 / -1;
+}

@@ -323,7 +323,12 @@ window.toggleFavoritePreset = function(stopId, stopName, linesParam, event, quai
     const effectiveQuai = (quaiParam === 'q0' || quaiParam === 'q1') ? quaiParam : null;
     const id = makePresetId(stopId, linesParam, effectiveQuai);
     let favs = getFavoritesFromState();
-    const idx = favs.findIndex(f => f.id === id || (!effectiveQuai && f.stop_id === stopId && (f.lines || '') === (linesParam || '') && !f.quai));
+    const idx = favs.findIndex(f => {
+        if (!f || !f.stop_id) return false;
+        const fQuai = (f.quai === 'q0' || f.quai === 'q1') ? f.quai : null;
+        if (f.id === id) return true;
+        return f.stop_id === stopId && (f.lines || '') === (linesParam || '') && fQuai === effectiveQuai;
+    });
     const isRemoving = idx !== -1;
 
     if (isRemoving) {
@@ -354,23 +359,15 @@ window.toggleFavoritePreset = function(stopId, stopName, linesParam, event, quai
     }
 
     const clickedCard = event && event.currentTarget ? event.currentTarget.closest('.home-stop-card') : null;
-    if (isRemoving && clickedCard) {
+    if (clickedCard) {
         const sectionBlock = clickedCard.closest('.home-section-block');
         animateRemoveElement(clickedCard, () => {
             clickedCard.remove();
             if (sectionBlock && sectionBlock.querySelectorAll('.home-stop-card').length === 0) {
-                animateRemoveElement(sectionBlock, () => sectionBlock.remove());
-            }
-        });
-        return;
-    }
-
-    if (!isRemoving && clickedCard && clickedCard.closest('.home-section-block')?.querySelector('.home-clear-recents-btn')) {
-        const sectionBlock = clickedCard.closest('.home-section-block');
-        animateRemoveElement(clickedCard, () => {
-            clickedCard.remove();
-            if (sectionBlock && sectionBlock.querySelectorAll('.home-stop-card').length === 0) {
-                animateRemoveElement(sectionBlock, () => sectionBlock.remove());
+                animateRemoveElement(sectionBlock, () => {
+                    sectionBlock.remove();
+                    renderHomeScreen();
+                });
             } else {
                 renderHomeScreen();
             }
