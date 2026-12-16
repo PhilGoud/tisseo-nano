@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Assistance & Vérification des horaires — Tisséo</title>
+  <link rel="stylesheet" href="/style.css?v=v1797440361">
+  <style>
+    .dbg-wrap { max-width: 880px; margin: 22px auto; padding: 0 14px 48px; }
+    .dbg-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+    .dbg-title { margin: 0; font-size: 1.35rem; font-weight: 800; }
+    .dbg-sub { margin: 5px 0 0; font-size: .88rem; color: var(--text-muted); line-height: 1.45; }
+    .dbg-back { white-space: nowrap; font-weight: 600; font-size: .9rem; padding: 8px 13px; border-radius: 10px; background: rgba(255,255,255,.08); text-decoration: none; }
+
+    .card { background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 18px; padding: 18px; margin-bottom: 14px; }
+    .lbl { display: block; font-size: .76rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); margin-bottom: 6px; }
+
+    .srch-wrap { position: relative; margin-bottom: 14px; }
+    .srch-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: #1c1236; border: 1px solid rgba(255,255,255,.22); border-radius: 12px; margin-top: 5px; max-height: 250px; overflow: auto; box-shadow: 0 16px 32px rgba(0,0,0,.5); }
+    .srch-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 13px; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,.06); font-size: .88rem; }
+    .srch-item:last-child { border-bottom: none; }
+    .srch-item:hover { background: rgba(255,255,255,.1); }
+
+    .form-grid { display: grid; grid-template-columns: 1fr 165px auto; gap: 10px; align-items: end; }
+    @media (max-width: 680px) { .form-grid { grid-template-columns: 1fr; } }
+
+    input, textarea, button.primary-btn {
+      padding: 11px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.08); color: #fff; font-size: .95rem; width: 100%; box-sizing: border-box; font-family: inherit;
+    }
+    input:focus, textarea:focus { outline: 2px solid var(--tisseo-pink); border-color: transparent; }
+    button.primary-btn { background: var(--tisseo-pink); border: none; font-weight: 700; cursor: pointer; height: 43px; padding: 0 22px; white-space: nowrap; }
+    button.primary-btn:hover:not(:disabled) { background: var(--tisseo-pink-hover); }
+    button:disabled { opacity: .55; cursor: not-allowed !important; }
+
+    .context-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,.09); }
+    .ctx-stop { font-size: 1.05rem; font-weight: 800; }
+    .ctx-commune { font-size: .82rem; color: var(--text-muted); font-weight: 500; margin-left: 6px; }
+    .line-badge { display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: .88rem; padding: 3px 9px; border-radius: 7px; min-width: 30px; }
+    .ctx-route-name { font-size: .84rem; color: var(--text-muted); }
+
+    .verdict { border-radius: 14px; padding: 15px 16px; background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .35); margin-bottom: 14px; }
+    .verdict.ok { background: rgba(34, 197, 94, .12); border-color: rgba(34, 197, 94, .38); }
+    .verdict.err { background: rgba(239, 68, 68, .13); border-color: rgba(239, 68, 68, .4); }
+    .verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .verdict-tag { font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; background: rgba(245,158,11,.25); color: #fcd34d; }
+    .verdict.ok .verdict-tag { background: rgba(34,197,94,.25); color: #86efac; }
+    .verdict.err .verdict-tag { background: rgba(239,68,68,.28); color: #fca5a5; }
+    .verdict-title { font-size: 1.05rem; font-weight: 800; }
+    .verdict-desc { margin: 0; font-size: .9rem; line-height: 1.48; color: rgba(255,255,255,.92); }
+
+    .support-box { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1); border-radius: 13px; padding: 12px 14px; margin-bottom: 14px; }
+    .support-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: .84rem; color: var(--text-muted); }
+    .support-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .act-btn { background: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.2); color: #fff; border-radius: 9px; padding: 7px 13px; font-size: .82rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .act-btn:hover:not(:disabled) { background: rgba(255,255,255,.2); }
+    .act-btn.pink { background: var(--tisseo-pink); border-color: transparent; }
+    .act-btn.pink:hover:not(:disabled) { background: var(--tisseo-pink-hover); }
+    .gotify-drawer { margin-top: 11px; padding-top: 11px; border-top: 1px solid rgba(255,255,255,.08); display: none; }
+    .gotify-drawer select {
+      padding: 10px 12px; border-radius: 11px; border: 1px solid rgba(255,255,255,.18);
+      background: #1c1236; color: #fff; font-size: .88rem; width: 100%; box-sizing: border-box;
+      font-family: inherit; margin-bottom: 8px;
+    }
+    .gotify-drawer select:focus { outline: 2px solid var(--tisseo-pink); border-color: transparent; }
+    .gotify-note-wrap { display: none; margin-bottom: 8px; }
+    .gotify-meta-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .75rem; color: var(--text-muted); margin-top: 4px; }
+    .gotify-drawer textarea { min-height: 68px; resize: vertical; font-size: .86rem; margin-bottom: 8px; }
+    .gotify-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .gotify-status { font-size: .8rem; color: var(--text-muted); }
+
+    .steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
+    @media (max-width: 760px) { .steps-grid { grid-template-columns: 1fr; } }
+
+    .step-box { background: rgba(0,0,0,.24); border: 1px solid rgba(255,255,255,.07); border-radius: 13px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; }
+    .step-label { font-size: .77rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .03em; }
+    .step-val { font-size: 1.38rem; font-weight: 800; margin: 6px 0 4px; }
+    .step-sub { font-size: .82rem; font-weight: 600; color: rgba(255,255,255,.9); margin-bottom: 6px; line-height: 1.35; }
+    .step-help { font-size: .76rem; color: var(--text-muted); line-height: 1.4; margin: 0; }
+
+    .scope-box { background: rgba(0,0,0,.24); border: 1px solid rgba(255,255,255,.07); border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+    .pills-wrap { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.13); border-radius: 8px; padding: 4px 9px; font-size: .78rem; overflow-wrap: anywhere; }
+    .pill-type { font-size: .68rem; font-weight: 800; text-transform: uppercase; padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.14); }
+    .pill-type.zone { background: rgba(227, 0, 123, .28); color: #f9a8d4; }
+    .pill-type.quai { background: rgba(59, 130, 246, .28); color: #93c5fd; }
+
+    .unserved-banner {
+      background: rgba(245, 158, 11, .14);
+      border: 1px solid rgba(245, 158, 11, .45);
+      border-left: 4px solid #f59e0b;
+      border-radius: 13px;
+      padding: 12px 15px;
+      margin-bottom: 14px;
+      font-size: .88rem;
+      line-height: 1.45;
+      color: #fef3c7;
+    }
+    .unserved-banner strong { color: #fde68a; }
+
+    .alert-box { background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.3); border-radius: 12px; padding: 11px 14px; margin-bottom: 14px; font-size: .84rem; line-height: 1.4; }
+
+    details.json-panel { background: rgba(0,0,0,.22); border: 1px solid rgba(255,255,255,.09); border-radius: 13px; padding: 12px 14px; }
+    details.json-panel summary { cursor: pointer; font-weight: 700; font-size: .88rem; display: flex; justify-content: space-between; align-items: center; }
+    .json-explain { font-size: .8rem; color: var(--text-muted); line-height: 1.45; margin: 10px 0; padding: 10px 12px; background: rgba(255,255,255,.04); border-radius: 9px; }
+    .json-explain ul { margin: 6px 0 0; padding-left: 18px; }
+    .json-explain li { margin-bottom: 4px; }
+    .json-toolbar { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+    .copy-btn { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); color: #fff; border-radius: 8px; padding: 5px 11px; font-size: .78rem; font-weight: 600; cursor: pointer; }
+    .copy-btn:hover { background: rgba(255,255,255,.18); }
+    pre.json-pre { background: rgba(0,0,0,.4); padding: 12px; border-radius: 10px; overflow: auto; max-height: 360px; font-size: .78rem; margin: 0; }
+  </style>
+</head>
+<body data-gotify="{{ '1' if gotify_enabled else '0' }}">
+  <div class="dbg-wrap">
+    <div class="dbg-top">
+      <div>
+        <h1 class="dbg-title">Un bus manque à l'appel ?</h1>
+        <p class="dbg-sub">Vérifiez en direct si un horaire absent vient d'une fin de service, d'une perturbation Tisséo, d'un bus non suivi par GPS ou d'un souci d'affichage.</p>
+      </div>
+      <a class="dbg-back" href="/">← Retour aux horaires</a>
+    </div>
+
+    <div class="card">
+      <div class="srch-wrap">
+        <label class="lbl" for="stop-search">1. Rechercher votre arrêt par son nom</label>
+        <input id="stop-search" type="search" autocomplete="off" placeholder="Tapez le nom de l'arrêt (ex. : Jean Jaurès, Basso Cambo)…">
+        <div class="srch-list" id="srch-list" style="display:none"></div>
+      </div>
+
+      <form class="form-grid" id="dbg-form" action="/debug" method="get">
+        <div>
+          <label class="lbl" for="stop">2. Code de l'arrêt (rempli automatiquement)</label>
+          <input id="stop" name="stop_id" type="text" inputmode="numeric" value="SA_" placeholder="Ex. : SA_1556">
+        </div>
+        <div>
+          <label class="lbl" for="line">3. Ligne recherchée</label>
+          <input id="line" name="line" type="text" inputmode="numeric" placeholder="L2, 25, T1">
+        </div>
+        <button type="submit" class="primary-btn" id="dbg-submit">Lancer la vérification</button>
+      </form>
+    </div>
+
+    <div class="card" id="out" style="display:none"></div>
+  </div>
+
+  <script>
+    (function () {
+      const COOLDOWN_MS = 60000;
+      const GOTIFY_STORAGE_KEY = "tisseo_dbg_gotify_cd_v1";
+
+      const gotifyEnabled = document.body.getAttribute("data-gotify") === "1";
+      const qs = new URLSearchParams(location.search);
+      const qInp = document.getElementById("stop-search");
+      const listBox = document.getElementById("srch-list");
+      const s = document.getElementById("stop");
+      const l = document.getElementById("line");
+      const submitBtn = document.getElementById("dbg-submit");
+      const o = document.getElementById("out");
+      const f = document.getElementById("dbg-form");
+
+      let t = null;
+      let isChecking = false;
+      let lastDataObj = null;
+      let lastJsonText = "";
+      let lastSummaryForSupport = "";
+      let lastCheckedKey = "";
+      const checkCooldowns = {};
+
+      function normStop(v) {
+        v = (v || "").trim();
+        if (!v) return "SA_";
+        if (/^\d+$/.test(v)) return "stop_area:SA_" + v;
+        if (/^SA_\d+$/i.test(v)) return "stop_area:" + v.toUpperCase();
+        return v;
+      }
+
+      function makeSearchKey(stopRaw, lineRaw) {
+        const rs = (stopRaw || "").trim();
+        const sv = (rs && rs.toUpperCase() !== "SA_") ? normStop(rs).toLowerCase() : "";
+        const lv = (lineRaw || "").trim().toLowerCase().replace(/^line:/, "");
+        return `${sv}|${lv}`;
+      }
+
+      function getCurrentInputKey() {
+        return makeSearchKey(s.value, l.value);
+      }
+
+      function loadGotifyMap() {
+        try {
+          const raw = localStorage.getItem(GOTIFY_STORAGE_KEY);
+          const obj = raw ? JSON.parse(raw) : {};
+          return (obj && typeof obj === "object") ? obj : {};
+        } catch (e) {
+          return {};
+        }
+      }
+
+      function setGotifyCooldown(key, durationMs) {
+        if (!key) return;
+        const map = loadGotifyMap();
+        const now = Date.now();
+        Object.keys(map).forEach(k => { if (map[k] <= now) delete map[k]; });
+        map[key] = now + durationMs;
+        try { localStorage.setItem(GOTIFY_STORAGE_KEY, JSON.stringify(map)); } catch (e) {}
+      }
+
+      function getGotifyRemSec(key) {
+        if (!key) return 0;
+        const map = loadGotifyMap();
+        const exp = map[key] || 0;
+        return exp > Date.now() ? Math.ceil((exp - Date.now()) / 1000) : 0;
+      }
+
+      function getCheckRemSec(key) {
+        if (!key || key === "|") return 0;
+        const exp = checkCooldowns[key] || 0;
+        return exp > Date.now() ? Math.ceil((exp - Date.now()) / 1000) : 0;
+      }
+
+      function updateCooldownUI() {
+        if (!isChecking && submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Lancer la vérification";
+        }
+
+        const openGotifyBtn = document.getElementById("open-gotify-btn");
+        const sendGotifyBtn = document.getElementById("send-gotify-btn");
+        if (lastCheckedKey && (openGotifyBtn || sendGotifyBtn)) {
+          const remG = getGotifyRemSec(lastCheckedKey);
+          if (remG > 0) {
+            if (openGotifyBtn) {
+              openGotifyBtn.disabled = true;
+              openGotifyBtn.textContent = `✔ Rapport envoyé (${remG} s)`;
+            }
+            if (sendGotifyBtn && sendGotifyBtn.getAttribute("data-sending") !== "1") {
+              sendGotifyBtn.disabled = true;
+              sendGotifyBtn.textContent = `⏳ ${remG} s`;
+            }
+          } else {
+            if (openGotifyBtn) {
+              openGotifyBtn.disabled = false;
+              openGotifyBtn.textContent = "📨 Envoyer ce rapport au support";
+            }
+            if (sendGotifyBtn && sendGotifyBtn.getAttribute("data-sending") !== "1") {
+              sendGotifyBtn.disabled = false;
+              sendGotifyBtn.textContent = "Envoyer maintenant";
+            }
+          }
+        }
+      }
+
+      setInterval(updateCooldownUI, 1000);
+
+      if (qs.get("stop_id")) s.value = qs.get("stop_id");
+      else if (!s.value) s.value = "SA_";
+      if (qs.get("line")) l.value = qs.get("line");
+
+      s.addEventListener("input", updateCooldownUI);
+      l.addEventListener("input", updateCooldownUI);
+
+      s.addEventListener("focus", () => {
+        if (s.value === "SA_") {
+          try { s.setSelectionRange(3, 3); } catch (e) {}
+        }
+      });
+
+      function esc(x) {
+        return String(x == null ? "" : x)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function fmtAge(sec) {
+        if (sec == null) return "à l'instant";
+        if (sec < 60) return `il y a ${sec} s`;
+        const m = Math.floor(sec / 60);
+        const r = sec % 60;
+        return r > 0 ? `il y a ${m} min ${r} s` : `il y a ${m} min`;
+      }
+
+      async function doSearch() {
+        const q = (qInp.value || "").trim();
+        if (q.length < 2) { listBox.style.display = "none"; return; }
+        try {
+          const r = await fetch("/api/debug/stops?q=" + encodeURIComponent(q));
+          const d = await r.json();
+          const items = (d && d.results) || [];
+          if (!items.length) {
+            listBox.innerHTML = '<div class="srch-item">Aucun arrêt ne correspond à cette recherche</div>';
+            listBox.style.display = "block";
+            return;
+          }
+          listBox.innerHTML = items.map((it, idx) => {
+            const meta = [it.commune, it.is_area ? "Tous les quais" : "Quai précis"].filter(Boolean).join(" • ");
+            return `<div class="srch-item" data-idx="${idx}">
+              <div>
+                <strong>${esc(it.stop_name)}</strong>
+                <div style="font-size:.74rem;color:var(--text-muted)">Code : ${esc(it.stop_id)}</div>
+              </div>
+              <span style="font-size:.75rem;color:var(--text-muted)">${esc(meta)}</span>
+            </div>`;
+          }).join("");
+          listBox.style.display = "block";
+          listBox.querySelectorAll(".srch-item[data-idx]").forEach(el => {
+            el.addEventListener("click", () => {
+              const p = items[Number(el.getAttribute("data-idx"))];
+              if (p) {
+                s.value = p.stop_id;
+                qInp.value = p.stop_name;
+                listBox.style.display = "none";
+                updateCooldownUI();
+              }
+            });
+          });
+        } catch (e) {}
+      }
+
+      qInp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(doSearch, 180); });
+      document.addEventListener("click", ev => { if (!ev.target.closest(".srch-wrap")) listBox.style.display = "none"; });
+
+      function getStopName(d) {
+        const infos = (d.stop && d.stop.infos) || [];
+        const mainStop = infos.find(i => String(i.stop_id || "").startsWith("stop_area:")) || infos[0] || null;
+        return mainStop ? mainStop.stop_name : ((d.query && d.query.stop_id) || "Arrêt non renseigné");
+      }
+
+      function buildContextBar(d) {
+        const infos = (d.stop && d.stop.infos) || [];
+        const stopLabel = getStopName(d);
+        const commune = (infos.find(i => i.commune) || {}).commune || "";
+
+        const routes = (d.line && d.line.matched_routes) || [];
+        const r0 = routes[0] || null;
+        let lineHtml = "";
+        if (r0) {
+          const bg = "#" + String(r0.route_color || "e3007b").replace(/^#/, "");
+          const fg = "#" + String(r0.route_text_color || "ffffff").replace(/^#/, "");
+          lineHtml = `
+            <span class="line-badge" style="background:${esc(bg)};color:${esc(fg)}">${esc(r0.route_short_name || r0.route_id)}</span>
+            <span class="ctx-route-name">${esc(r0.route_long_name || "")}</span>`;
+        } else if (d.query && d.query.line) {
+          lineHtml = `<span class="line-badge" style="background:rgba(255,255,255,.14)">Ligne ${esc(d.query.line)}</span>`;
+        }
+
+        return `<div class="context-bar">
+          <div>
+            <span class="ctx-stop">📍 ${esc(stopLabel)}</span>
+            ${commune ? `<span class="ctx-commune">(${esc(commune)})</span>` : ""}
+          </div>
+          ${lineHtml ? `<div style="display:flex;align-items:center;gap:8px;margin-left:auto">${lineHtml}</div>` : ""}
+        </div>`;
+      }
+
+      function buildTheoreticalCard(th) {
+        const sample = (th.spaced_times && th.spaced_times.length) ? th.spaced_times : (th.next_times || []);
+        const hasService = sample.length > 0;
+        const mainVal = !th.available
+          ? "Non disponible"
+          : (hasService ? (th.last_time ? `Jusqu'à ~${th.last_time}` : "Service prévu") : "Service terminé");
+        const subVal = !th.available
+          ? "Fiches horaires absentes"
+          : (hasService ? `Créneaux proches : ${sample.join(", ")}…` : "Plus aucun passage prévu cette nuit");
+
+        return `<div class="step-box">
+          <div>
+            <div class="step-label">3. Fiches horaires officielles</div>
+            <div class="step-val">${esc(mainVal)}</div>
+            <div class="step-sub">${esc(subVal)}</div>
+          </div>
+          <p class="step-help">Vérifie si la ligne circule théoriquement à cette heure sur les fiches Tisséo (repère global regroupant les deux sens et tous les jours).</p>
+        </div>`;
+      }
+
+      function buildUnservedBanner(d) {
+        if (!d || !d.query || !d.query.stop_id || !d.query.line) return "";
+        const stopRoutes = (d.stop && d.stop.stop_routes) || [];
+        const matchedRids = new Set(((d.line && d.line.route_ids) || []));
+        if (!matchedRids.size) return "";
+        const served = stopRoutes.some(sr => matchedRids.has(sr.route_id));
+        if (served) return "";
+        const stopName = getStopName(d);
+        const lineLabel = ((d.line && d.line.matched_routes && d.line.matched_routes[0] && d.line.matched_routes[0].route_short_name) || d.query.line);
+        return `<div class="unserved-banner">
+          <strong>⚠️ Ligne ${esc(lineLabel)} non prévue à l'arrêt « ${esc(stopName)} » :</strong>
+          d'après le plan habituel du réseau Tisséo, cette ligne ne s'arrête pas ici. Vérifiez s'il existe un arrêt du même nom dans une autre commune (utilisez la recherche par nom en haut de page).
+        </div>`;
+      }
+
+      function buildScopeBox(d) {
+        const ids = (d.stop && d.stop.resolved_ids) || [];
+        const infos = (d.stop && d.stop.infos) || [];
+        const byId = {};
+        infos.forEach(i => { byId[i.stop_id] = i; });
+
+        const pills = ids.map(id => {
+          const isZone = id.startsWith("stop_area:");
+          const isQuai = id.startsWith("stop_point:");
+          const cls = isZone ? "zone" : (isQuai ? "quai" : "");
+          const tag = isZone ? "Arrêt global" : (isQuai ? "Poteau / Quai" : "Code recherché");
+          const info = byId[id];
+          const extra = info && info.platform_code ? ` (Quai ${info.platform_code})` : "";
+          return `<span class="pill"><span class="pill-type ${cls}">${tag}</span> <code>${esc(id)}${esc(extra)}</code></span>`;
+        }).join("");
+
+        return `<div class="scope-box">
+          <div class="step-label">Quais vérifiés automatiquement (${esc(ids.length)} point${ids.length > 1 ? "s" : ""} d'arrêt regroupé${ids.length > 1 ? "s" : ""})</div>
+          <p class="step-help" style="margin-top:4px">
+            Un arrêt comporte généralement plusieurs poteaux (un dans chaque sens de la rue). Tous les quais ci-dessous ont été contrôlés ensemble pour éviter tout oubli.
+          </p>
+          <div class="pills-wrap">${pills || '<span class="step-help">Aucun arrêt sélectionné</span>'}</div>
+        </div>`;
+      }
+
+      async function runCheck(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        const rs = (s.value || "").trim();
+        const sv = (rs && rs.toUpperCase() !== "SA_") ? normStop(rs) : "";
+        const lv = (l.value || "").trim();
+        if (!sv && !lv) {
+          o.style.display = "block";
+          o.innerHTML = '<div class="verdict err"><div class="verdict-title">Informations incomplètes</div><p class="verdict-desc">Recherchez d\'abord votre arrêt par son nom dans le champ n°1 (ou indiquez son code) ainsi que le numéro de votre ligne.</p></div>';
+          return false;
+        }
+
+        const reqKey = makeSearchKey(sv, lv);
+
+        const u = new URLSearchParams();
+        if (sv) u.set("stop_id", sv);
+        if (lv) u.set("line", lv);
+        try { history.replaceState(null, "", "/debug?" + u.toString()); } catch (e) {}
+
+        isChecking = true;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Vérification…";
+        }
+        o.style.display = "block";
+        o.innerHTML = '<p style="margin:0;color:var(--text-muted)">⏳ Vérification en cours auprès de l\'application et des données en direct de Tisséo…</p>';
+
+        try {
+          const r = await fetch("/api/debug/check?" + u.toString());
+          const d = await r.json();
+          if (!d.ok) {
+            o.innerHTML = `<div class="verdict err"><div class="verdict-title">Impossible d'effectuer la vérification</div><p class="verdict-desc">${esc(d.error || "Paramètres invalides.")}</p></div>`;
+            return false;
+          }
+
+          lastCheckedKey = reqKey;
+          lastDataObj = d;
+          lastJsonText = JSON.stringify(d, null, 2);
+
+          const st = (d.verdict && d.verdict.status) || "";
+          const isOk = st === "ok_donnees";
+          const isErr = st.startsWith("appli_");
+          const cls = isOk ? "ok" : (isErr ? "err" : "");
+          const badgeTxt = isOk ? "✅ Fonctionnement normal" : (isErr ? "❌ Saisie à vérifier" : "ℹ️ Information réseau Tisséo");
+
+          const rt = d.rt_live || {};
+          const ln = d.line || {};
+          const th = d.theoretical || {};
+          const rtFuture = rt.future_at_stop != null ? rt.future_at_stop : (rt.trip_updates_at_resolved_stops_for_line || 0);
+          const rtPast = rt.past_at_stop || 0;
+          const dbPast = ln.past_stops || 0;
+          const alerts = (rt.alerts_for_line_rt && rt.alerts_for_line_rt.length ? rt.alerts_for_line_rt : (ln.alerts || []));
+
+          const alertsHtml = alerts.length
+            ? `<div class="alert-box"><strong>⚠️ Info trafic Tisséo en cours sur cette ligne :</strong> ${alerts.map(a => esc(a.header)).join(" • ")}</div>`
+            : "";
+
+          const dbPastNote = dbPast > 0 ? ` (dont ${dbPast} déjà passé${dbPast > 1 ? "s" : ""} non affiché${dbPast > 1 ? "s" : ""})` : "";
+          const rtPastNote = rtPast > 0 ? ` (+ ${rtPast} venant de passer)` : "";
+
+          const infos = (d.stop && d.stop.infos) || [];
+          const commune = (infos.find(i => i.commune) || {}).commune || "";
+          const stopIds = (d.stop && d.stop.resolved_ids) || [];
+          const stopRoutes = (d.stop && d.stop.stop_routes) || [];
+          const matchedRids = new Set((ln.route_ids) || []);
+          const isServed = matchedRids.size > 0 && stopRoutes.some(sr => matchedRids.has(sr.route_id));
+          const affectationTxt = (d.query && d.query.stop_id && d.query.line)
+            ? (isServed ? "OUI (prévue à cet arrêt)" : "NON (ligne non prévue à cet arrêt)")
+            : "N/A";
+          const matchedLabels = ((ln.matched_routes) || [])
+            .map(r => `${r.route_short_name || r.route_id}${r.route_long_name ? " (" + r.route_long_name + ")" : ""}`)
+            .join(", ") || ((d.query && d.query.line) || "?");
+          const alertTitles = alerts.map(a => a.header).filter(Boolean).join(" • ") || "aucune";
+
+          lastSummaryForSupport = [
+            `- **Arrêt :** ${getStopName(d)}${commune ? " (" + commune + ")" : ""} — \`${(d.query && d.query.stop_id) || "?"}\` (${stopIds.length} code(s) vérifié(s))`,
+            `- **Ligne demandée :** \`${(d.query && d.query.line) || "?"}\` — *${matchedLabels}*`,
+            `- **Affectation à l'arrêt :** **${affectationTxt}**`,
+            `- **Diagnostic :** ${(d.verdict && d.verdict.title) || ""}`,
+            `- **Appli :** ${ln.future_stops || 0} bus à venir (sur ${ln.trips_in_db || 0} sur la ligne)`,
+            `- **Direct GPS Tisséo :** ${rtFuture} bus à venir (sur ${rt.trip_updates_for_line || 0} sur la ligne)`,
+            `- **Fin théorique :** ${th.last_time || "aucune"}`,
+            `- **Alertes trafic :** ${alertTitles}`,
+            `- **Lien :** ${location.href}`
+          ].join("\n\n");
+
+          const gotifyBtnHtml = gotifyEnabled
+            ? `<button type="button" class="act-btn pink" id="open-gotify-btn">📨 Envoyer ce rapport au support</button>`
+            : "";
+
+          o.innerHTML = `
+            ${buildContextBar(d)}
+
+            <div class="verdict ${cls}">
+              <div class="verdict-head">
+                <span class="verdict-tag">${badgeTxt}</span>
+                <span class="verdict-title">${esc(d.verdict && d.verdict.title)}</span>
+              </div>
+              <p class="verdict-desc">${esc(d.verdict && d.verdict.summary)}</p>
+            </div>
+
+            ${buildUnservedBanner(d)}
+            ${alertsHtml}
+
+            <div class="support-box">
+              <div class="support-row">
+                <span>Un doute persiste ? Transmettez ce diagnostic en un clic pour qu'on puisse vérifier.</span>
+                <div class="support-actions">
+                  ${gotifyBtnHtml}
+                  <button type="button" class="act-btn" id="share-diag-btn">📋 Copier le résumé</button>
+                </div>
+              </div>
+              <div class="gotify-drawer" id="gotify-drawer">
+                <label class="lbl" for="gotify-preset">Motif du signalement</label>
+                <select id="gotify-preset">
+                  <option value="Bus annoncé à l'arrêt mais absent dans l'appli">Bus annoncé à l'arrêt mais absent dans l'appli</option>
+                  <option value="Horaire ou sens incorrect dans l'appli">Horaire ou sens incorrect dans l'appli</option>
+                  <option value="Ligne absente de la liste à cet arrêt">Ligne absente de la liste à cet arrêt</option>
+                  <option value="Problème d'affichage ou de chargement">Problème d'affichage ou de chargement</option>
+                  <option value="__other__">Autre (préciser en 100 caractères max)</option>
+                </select>
+                <div class="gotify-note-wrap" id="gotify-note-wrap">
+                  <textarea id="gotify-note" maxlength="100" placeholder="Précisez en 100 caractères maximum…"></textarea>
+                  <div class="gotify-meta-row">
+                    <span>Saisie libre (100 caractères max)</span>
+                    <span id="gotify-char-count">0 / 100</span>
+                  </div>
+                </div>
+                <div class="gotify-foot">
+                  <span class="gotify-status" id="gotify-status">Le résumé et le rapport technique JSON seront joints automatiquement.</span>
+                  <button type="button" class="act-btn pink" id="send-gotify-btn">Envoyer maintenant</button>
+                </div>              </div>
+            </div>
+
+            <div class="steps-grid">
+              <div class="step-box">
+                <div>
+                  <div class="step-label">1. Affiché dans l'application</div>
+                  <div class="step-val">${esc(ln.future_stops || 0)} bus à venir</div>
+                  <div class="step-sub">${esc(ln.trips_in_db || 0)} bus suivi(s) sur la ligne${esc(dbPastNote)}</div>
+                </div>
+                <p class="step-help">Données synchronisées <strong>${esc(fmtAge(d.cache_age_sec))}</strong> (l'application se met à jour toutes les 5 minutes).</p>
+              </div>
+
+              <div class="step-box">
+                <div>
+                  <div class="step-label">2. Suivi GPS Tisséo en direct</div>
+                  <div class="step-val">${esc(rtFuture)} bus à venir</div>
+                  <div class="step-sub">${esc(rt.trip_updates_for_line || 0)} bus en circulation sur la ligne${esc(rtPastNote)}</div>
+                </div>
+                <p class="step-help">Vérification instantanée auprès d'Open Data Tisséo : indique les bus qui transmettent réellement leur position GPS.</p>
+              </div>
+
+              ${buildTheoreticalCard(th)}
+            </div>
+
+            ${buildScopeBox(d)}
+
+            <details class="json-panel">
+              <summary>
+                <span>🔧 Détails techniques (réservé au dépannage avancé)</span>
+                <span style="font-size:.78rem;color:var(--text-muted);font-weight:500">Afficher / Masquer</span>
+              </summary>
+              <div class="json-explain">
+                <strong>À quoi servent ces données ?</strong><br>
+                Ce bloc contient la réponse technique complète ayant servi à établir le diagnostic ci-dessus :
+                <ul>
+                  <li><strong>Application (<code>stop</code> et <code>line</code>)</strong> : les quais associés à votre arrêt et les prochains bus actuellement enregistrés par l'application.</li>
+                  <li><strong>Direct Tisséo (<code>rt_live</code>)</strong> : les données brutes renvoyées par Tisséo à la seconde où vous avez lancé le test.</li>
+                  <li><strong>Fiches officielles (<code>theoretical</code>)</strong> : les repères horaires théoriques enregistrés dans les fiches Tisséo.</li>
+                </ul>
+                Si vous utilisez le bouton <em>Envoyer ce rapport au support</em> ci-dessus, ce bloc est déjà transmis automatiquement.
+              </div>
+              <div class="json-toolbar">
+                <button type="button" class="copy-btn" id="copy-json-btn">📋 Copier le rapport technique complet</button>
+              </div>
+              <pre class="json-pre">${esc(lastJsonText)}</pre>
+            </details>`;
+
+          const openGotifyBtn = document.getElementById("open-gotify-btn");
+          const drawer = document.getElementById("gotify-drawer");
+          const sendGotifyBtn = document.getElementById("send-gotify-btn");
+          const gotifyPreset = document.getElementById("gotify-preset");
+          const gotifyNoteWrap = document.getElementById("gotify-note-wrap");
+          const gotifyNote = document.getElementById("gotify-note");
+          const gotifyCharCount = document.getElementById("gotify-char-count");
+          const gotifyStatus = document.getElementById("gotify-status");
+
+          function syncGotifyNoteUI() {
+            const isOther = gotifyPreset && gotifyPreset.value === "__other__";
+            if (gotifyNoteWrap) gotifyNoteWrap.style.display = isOther ? "block" : "none";
+            if (gotifyNote && gotifyNote.value.length > 100) {
+              gotifyNote.value = gotifyNote.value.slice(0, 100);
+            }
+            if (gotifyCharCount && gotifyNote) {
+              gotifyCharCount.textContent = `${gotifyNote.value.length} / 100`;
+            }
+            if (isOther && gotifyNote) gotifyNote.focus();
+          }
+
+          if (gotifyPreset) {
+            gotifyPreset.addEventListener("change", syncGotifyNoteUI);
+          }
+          if (gotifyNote) {
+            gotifyNote.addEventListener("input", () => {
+              if (gotifyNote.value.length > 100) gotifyNote.value = gotifyNote.value.slice(0, 100);
+              if (gotifyCharCount) gotifyCharCount.textContent = `${gotifyNote.value.length} / 100`;
+            });
+          }
+
+          if (openGotifyBtn && drawer) {
+            openGotifyBtn.addEventListener("click", () => {
+              if (getGotifyRemSec(lastCheckedKey) > 0) return;
+              const shown = drawer.style.display === "block";
+              drawer.style.display = shown ? "none" : "block";
+              if (!shown) syncGotifyNoteUI();
+            });
+          }
+
+          if (sendGotifyBtn) {
+            sendGotifyBtn.addEventListener("click", async () => {
+              if (getGotifyRemSec(lastCheckedKey) > 0) return;
+              const isOther = gotifyPreset && gotifyPreset.value === "__other__";
+              const chosenNote = isOther
+                ? ((gotifyNote ? gotifyNote.value : "").trim().slice(0, 100))
+                : ((gotifyPreset ? gotifyPreset.value : "").trim().slice(0, 100));
+              sendGotifyBtn.setAttribute("data-sending", "1");
+              sendGotifyBtn.disabled = true;
+              sendGotifyBtn.textContent = "Envoi en cours…";
+              try {
+                const resp = await fetch("/api/debug/report", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    summary: lastSummaryForSupport,
+                    note: chosenNote,
+                    diagnostic: lastDataObj
+                  })
+                });
+                const res = await resp.json();
+                sendGotifyBtn.removeAttribute("data-sending");
+                if (res && res.ok) {
+                  setGotifyCooldown(lastCheckedKey, (res.cooldown_sec || 60) * 1000);
+                  gotifyStatus.textContent = "✔ Rapport bien envoyé ! Un délai d'une minute s'applique avant tout renvoi sur cette même recherche.";
+                  gotifyStatus.style.color = "#86efac";
+                  if (drawer) setTimeout(() => { drawer.style.display = "none"; }, 1400);
+                  updateCooldownUI();
+                } else {
+                  if (resp.status === 429 && res && res.retry_after) {
+                    setGotifyCooldown(lastCheckedKey, res.retry_after * 1000);
+                    updateCooldownUI();
+                  } else {
+                    sendGotifyBtn.disabled = false;
+                    sendGotifyBtn.textContent = "Réessayer";
+                  }
+                  gotifyStatus.textContent = "❌ " + ((res && res.error) || "Échec de l'envoi.");
+                  gotifyStatus.style.color = "#fca5a5";
+                }
+              } catch (e) {
+                sendGotifyBtn.removeAttribute("data-sending");
+                gotifyStatus.textContent = "❌ Erreur réseau lors de l'envoi.";
+                gotifyStatus.style.color = "#fca5a5";
+                sendGotifyBtn.disabled = false;
+                sendGotifyBtn.textContent = "Réessayer";
+              }
+            });
+          }
+
+          const shareBtn = document.getElementById("share-diag-btn");
+          if (shareBtn) {
+            shareBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(lastSummaryForSupport);
+                shareBtn.textContent = "✔ Résumé copié !";
+                setTimeout(() => { shareBtn.textContent = "📋 Copier le résumé"; }, 2200);
+              } catch (e) {
+                shareBtn.textContent = "Erreur copie";
+              }
+            });
+          }
+
+          const copyBtn = document.getElementById("copy-json-btn");
+          if (copyBtn) {
+            copyBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(lastJsonText);
+                copyBtn.textContent = "✔ Rapport copié !";
+                setTimeout(() => { copyBtn.textContent = "📋 Copier le rapport technique complet"; }, 2000);
+              } catch (e) {
+                copyBtn.textContent = "Erreur copie";
+              }
+            });
+          }
+        } catch (err) {
+          o.innerHTML = `<div class="verdict err"><div class="verdict-title">Service momentanément indisponible</div><p class="verdict-desc">Impossible de récupérer la vérification (${esc(err && err.message ? err.message : err)}). Réessayez dans quelques secondes.</p></div>`;
+        } finally {
+          isChecking = false;
+          updateCooldownUI();
+        }
+        return false;
+      }
+
+      if (f) f.addEventListener("submit", runCheck);
+      updateCooldownUI();
+      if (qs.get("stop_id") || qs.get("line")) runCheck();
+    })();
+  </script>
+</body>
+</html>

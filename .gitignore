@@ -1,0 +1,12 @@
+app_tmp/
+*.bak
+data/
+*.db
+.env
+.gtfs_state/
+pgdata/
+*.pyc
+__pycache__/
+# Secrets & environnement local
+*.sqlite*
+sync_gtfs.log

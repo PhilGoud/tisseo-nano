@@ -1,0 +1,10 @@
+.git
+.gitignore
+.dockerignore
+data
+.gtfs_state
+__pycache__
+*.py[cod]
+*.log
+*.bak*
+.env*

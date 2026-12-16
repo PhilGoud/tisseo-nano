@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tisséo Nano — Horaires de Bus en Temps Réel</title>
+    <meta name="description" content="Consultez les horaires et l'info-trafic du réseau Tisséo à Toulouse en temps réel sur votre mobile.">
+    <!-- Balises OpenGraph -->
+    <meta property="og:site_name" content="Tisséo Nano">
+    <meta property="og:title" content="Tisséo Nano — Horaires en Temps Réel">
+    <meta property="og:description" content="Horaires et Info-Trafic en temps réel pour le réseau Tisséo.">
+    <meta property="og:image" content="/og.png">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+    <!-- PWA & Icônes -->
+    <link rel="icon" href="/logo.webp">
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#1b1642">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="/logo.webp">
+    <link rel="stylesheet" href="/style.css?v=v1797440361">
+</head>
+
+<body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
+    <div class="container">
+        <!-- Panneau d'Info-Trafic -->
+        <div class="panel panel-trafic" id="panel-trafic">
+            <div class="panel-header-wrapper">
+                <h2>
+                    <svg class="section-header-icon" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                        <line x1="12" y1="9" x2="12" y2="13"></line>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                    <span>Info-Trafic</span>
+                </h2>
+            </div>
+            <div id="alert-filter-badges" class="alert-filter-bar"></div>
+            <div id="alerts-container">
+                <div class="skeleton-list">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panneau Principal : Accueil / Recherche / Prochains passages -->
+        <div class="panel panel-search is-empty" id="panel-search">
+            <!-- En-tête rose dégradé (affiché lorsqu'un arrêt est sélectionné) -->
+            <div class="panel-header-wrapper stop-top-header" id="stop-top-header" style="display: none;">
+                <div class="header-actions-left">
+                    <button type="button" class="btn-header-circle" onclick="clearStopSelection()" title="Retour à l'accueil" aria-label="Retour à l'accueil">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <line x1="19" y1="12" x2="5" y2="12"></line>
+                            <polyline points="12 19 5 12 12 5"></polyline>
+                        </svg>
+                    </button>
+                    <button type="button" id="btn-header-help" class="btn-header-circle" onclick="openHelpModal()" title="Aide et fonctionnement" aria-label="Aide et fonctionnement">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                        </svg>
+                    </button>
+                </div>
+
+                <div class="stop-header-center">
+                    <h2 id="selected-stop-title" class="stop-header-title">Arrêt</h2>
+                    <span id="selected-stop-subtitle" class="stop-header-subtitle"></span>
+                </div>
+
+                <div class="header-actions-right">
+                    <button type="button" id="btn-header-fav" class="btn-header-circle btn-fav-toggle" onclick="toggleCurrentStopFavorite()" title="Ajouter aux favoris" aria-label="Ajouter aux favoris">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                        </svg>
+                    </button>
+                    <button type="button" id="btn-header-search" class="btn-header-circle" onclick="reopenStopSearch()" title="Rechercher un autre arrêt" aria-label="Rechercher un autre arrêt">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Barre supérieure accueil (sans fond) : Gotify à gauche, partage natif à droite -->
+            <div id="home-top-utility-bar" class="home-top-utility-bar">
+                <button type="button" id="btn-home-gotify" class="home-utility-icon-btn" onclick="openGotifyModal()" title="Envoyer une suggestion (Gotify)" aria-label="Envoyer une suggestion" style="display: none;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                </button>
+                <button type="button" id="btn-home-itinerary" class="home-utility-icon-btn" onclick="openItineraryModal()" title="Rechercher un itinéraire" aria-label="Rechercher un itinéraire"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+                    </svg></button>
+                <span class="home-utility-spacer" aria-hidden="true"></span>
+                <button type="button" id="btn-home-share" class="home-utility-icon-btn" onclick="shareAppNative()" title="Partager l'application" aria-label="Partager l'application">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="18" cy="5" r="3"></circle>
+                        <circle cx="6" cy="12" r="3"></circle>
+                        <circle cx="18" cy="19" r="3"></circle>
+                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Identité visuelle sur l'écran d'accueil -->
+            <div id="empty-state-brand" class="empty-state-brand">
+                <div class="empty-state-logo-wrap">
+                    <img src="/logo.webp" alt="Tisséo Nano" class="empty-state-logo">
+                </div>
+                <h1 class="home-app-title">Tisséo Nano</h1>
+                <p class="home-app-subtitle">Horaires et trafic en temps réel</p>
+            </div>
+
+            <!-- Barre de recherche -->
+            <div class="filter-group" id="stop-search-box">
+                <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt (ex: Jean Jaurès)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                    </svg>
+                </button>
+                <button type="button" id="clear-stop-input" class="clear-input-btn" onclick="clearSearchInputText()" style="display: none;" aria-label="Effacer la saisie">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+                <ul id="stop-results" class="stop-list" style="display: none;"></ul>
+            </div>
+
+            <!-- Conteneur principal (Accueil avec Dernier arrêt + Favoris, ou Cartes d'horaires) -->
+            <div id="stop-schedule-container"></div>
+        </div>
+    </div>
+
+    <!-- Modale de proximité -->
+    <div id="nearby-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nearby-modal-title">
+        <div class="modal-content fullscreen-modal-content nearby-modal-content">
+            <div class="fullscreen-modal-header nearby-modal-header">
+                <div class="fullscreen-modal-title-wrap nearby-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                    </svg>
+                    <h3 id="nearby-modal-title">Arrêts à proximité</h3>
+                </div>
+                <button type="button" class="fullscreen-modal-close nearby-modal-close" onclick="closeNearbyModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div id="nearby-results" class="fullscreen-modal-body nearby-results-body">
+                <p style="text-align:center; color: var(--text-muted);">Recherche de votre position...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modale d'aide -->
+    <div id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+        <div class="modal-content fullscreen-modal-content">
+            <div class="fullscreen-modal-header">
+                <div class="fullscreen-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                    <h3 id="help-modal-title">Comment ça marche ?</h3>
+                </div>
+                <button type="button" class="fullscreen-modal-close" onclick="closeHelpModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div class="fullscreen-modal-body help-modal-body">
+                <div class="help-intro">
+                    <p><strong>Tisséo Nano</strong> permet de consulter en un coup d'œil les prochains passages en temps réel, la position estimée des véhicules sur leur trajet et les alertes trafic du réseau Tisséo (Toulouse et sa métropole).</p>
+                    <p>L'application fonctionne sans création de compte, ne collecte aucune donnée personnelle et mémorise automatiquement vos préférences directement sur votre appareil.</p>
+                    <p><small>Projet personnel et indépendant de <a href="https://goud.so" target="_blank" rel="noopener noreferrer">Phil_Goud</a> basé sur les API publiques open data. Tisséo est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</small></p>
+                </div>
+
+                <details class="help-accordion" open>
+                    <summary>
+                        <div>
+                            <span>1. Rechercher un arrêt ou se localiser</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p><strong>Recherche par nom :</strong> saisissez au moins 2 lettres dans le champ de recherche. La saisie tolère les accents et les abréviations courantes (<em>St</em>, <em>Av.</em>, <em>Bd</em>, <em>Ctre Cial</em>…). Les différents quais d'un même arrêt sont automatiquement regroupés et accompagnés des badges des lignes desservies.</p>
+                        <p><strong>Géolocalisation :</strong> appuyez sur <strong>« Se localiser »</strong> depuis l'accueil (ou sur l'icône épingle rose dans la barre de recherche) pour afficher les arrêts les plus proches de vous avec leur distance exacte. Votre position est traitée uniquement en local sur votre appareil et n'est jamais envoyée au serveur.</p>
+                        <p><strong>Changer d'arrêt ou revenir à l'accueil :</strong> une fois un arrêt affiché, appuyez sur la <strong>loupe en haut à droite</strong> pour lancer une nouvelle recherche, ou sur la <strong>flèche retour en haut à gauche</strong> pour revenir à l'accueil.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>2. Filtrer par ligne et par direction (1x, 2x, 3x)</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p>Sous le nom de l'arrêt sélectionné apparaissent tous les badges des lignes qui y passent. Chaque badge fonctionne par appuis successifs :</p>
+                        <ul>
+                            <li><strong>1<sup>er</sup> clic (1x) :</strong> affiche uniquement les passages de cette ligne, <strong>tous sens confondus</strong>.</li>
+                            <li><strong>2<sup>e</sup> clic (2x) :</strong> restreint l'affichage à la <strong>1<sup>re</sup> direction</strong> (le badge s'étend pour afficher <code>Ligne | → Destination 1</code>).</li>
+                            <li><strong>3<sup>e</sup> clic (3x) :</strong> bascule vers la <strong>2<sup>e</sup> direction</strong> (<code>Ligne | → Destination 2</code>).</li>
+                            <li><strong>4<sup>e</sup> clic (4x) :</strong> désactive le filtre sur cette ligne (ou dès le 2<sup>e</sup> clic si la ligne ne circule que dans un sens à cet arrêt).</li>
+                        </ul>
+                        <p>Vous pouvez activer plusieurs lignes ou directions en même temps. Par défaut, les 8 prochains passages s'affichent ; utilisez le bouton <strong>« Voir plus »</strong> en bas de la liste pour charger les suivants.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>3. Dernier arrêt et Arrêts favoris</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p><strong>Dernier arrêt :</strong> à chaque ouverture de l'application, l'écran d'accueil affiche en haut votre <strong>dernier arrêt consulté</strong> avec ses filtres de lignes/directions actifs et le temps d'attente des deux prochains passages.</p>
+                        <p><strong>Arrêts favoris :</strong> depuis un arrêt, appuyez sur l'<strong>étoile en haut à droite</strong> (ou sur l'étoile de la carte <em>Dernier arrêt</em>) pour épingler cette configuration exacte (arrêt + lignes et directions filtrées) dans vos favoris. Vous pouvez ainsi enregistrer séparément votre trajet <em>Aller</em> et votre trajet <em>Retour</em>.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>4. Lire les horaires, retards et arrivées imminentes</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p>Les cartes de passage affichent l'horaire et l'état du trafic en temps réel :</p>
+                        <ul>
+                            <li><strong>Badge lumineux & « Approche imminente » :</strong> le véhicule arrive dans moins de <strong>2 minutes</strong>.</li>
+                            <li><strong>Pastille <code>+X min</code> avec horloge :</strong> indique le retard estimé par rapport à l'horaire théorique (jaune dès <code>+1</code> min, orange dès <code>+3</code> min, rouge dès <code>+6</code> min).</li>
+                        </ul>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>5. Suivre un bus ou métro en temps réel (Timeline)</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p>Touchez <strong>n'importe quelle carte de passage</strong> pour ouvrir le suivi détaillé de la course en cours.</p>
+                        <p>La chronologie affiche tous les arrêts de la ligne, l'heure de passage estimée à chaque arrêt, le temps de trajet entre deux arrêts ainsi que la <strong>position actuelle du véhicule</strong> mise à jour chaque seconde.</p>
+                        <p>La vue suit automatiquement l'avancement du véhicule. Si vous faites défiler la liste manuellement, un bouton pilule <strong>« Recentrer sur le bus »</strong> apparaît en bas pour revenir sur le véhicule.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>6. Consulter et filtrer l'Info-Trafic</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p>Le panneau <strong>Info-Trafic</strong> recense les perturbations, travaux et déviations en cours sur l'ensemble du réseau Tisséo.</p>
+                        <p>Dès que vous sélectionnez un arrêt, les alertes sont <strong>automatiquement filtrées</strong> sur les lignes qui le desservent. Vous pouvez à tout moment toucher les badges de lignes en haut du panneau Info-Trafic (y compris <strong>Global</strong>) pour ajouter ou retirer des lignes, puis cliquer sur une alerte pour en lire le détail complet.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>7. Mode Panneau grand format et installation (PWA)</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p><strong>Mode Panneau :</strong> à droite de la barre de filtres d'un arrêt, l'icône d'<strong>écran d'affichage</strong> ouvre la vue grand format (<code>/display</code>) avec horloge temps réel, actualisation toutes les 30 secondes et bandeau d'info-trafic défilant.</p>
+                        <p><strong>Liens partageables :</strong> l'adresse dans la barre de navigation se met à jour en temps réel (<code>?stop_id=...&amp;lines=...</code>) pour partager une vue déjà filtrée.</p>
+                        <p><strong>Installation PWA :</strong> depuis le menu de votre navigateur (<em>« Ajouter à l'écran d'accueil »</em> sur mobile ou <em>« Installer »</em> sur ordinateur), ajoutez Tisséo Nano comme application plein écran.</p>
+                    </div>
+                </details>
+
+                <details class="help-accordion">
+                    <summary>
+                        <div>
+                            <span>8. Confidentialité et politique « Zéro Log »</span>
+                        </div>
+                    </summary>
+                    <div class="details-content">
+                        <p><strong>Aucun compte, aucun traceur :</strong> Tisséo Nano fonctionne sans inscription et n'utilise aucun cookie publicitaire, outil de mesure d'audience ou traceur tiers.</p>
+                        <p><strong>Géolocalisation 100 % locale :</strong> lorsque vous utilisez <em>« Se localiser »</em>, le calcul des arrêts les plus proches est réalisé directement sur votre appareil à partir d'un catalogue mis en cache. Vos coordonnées GPS ne sont jamais envoyées au serveur.</p>
+                        <p><strong>Serveur sans journaux d'accès (No-Log) :</strong> aucune adresse IP, aucun historique de recherche ni aucun arrêt consulté n'est enregistré dans les journaux du serveur ou du proxy.</p>
+                        <p><strong>Données stockées uniquement chez vous :</strong> votre dernier arrêt, vos arrêts favoris et vos filtres de lignes/directions sont conservés exclusivement dans le stockage local de votre navigateur (<code>localStorage</code>). Vous pouvez les effacer à tout moment en vidant les données du site dans les réglages de votre navigateur.</p>
+                    </div>
+                </details>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modale envoi suggestion Gotify -->
+    <div id="gotify-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="gotify-modal-title">
+        <div class="modal-content gotify-modal-content">
+            <div class="fullscreen-modal-header">
+                <div class="fullscreen-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    <h3 id="gotify-modal-title">Envoyer une suggestion</h3>
+                </div>
+                <button type="button" class="fullscreen-modal-close" onclick="closeGotifyModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <form id="gotify-feedback-form" class="fullscreen-modal-body gotify-form-body" onsubmit="submitGotifyFeedback(event)">
+                <label for="gotify-message-input" class="gotify-field-label">Votre suggestion ou retour</label>
+                <textarea id="gotify-message-input" class="gotify-textarea" rows="4" required maxlength="500" placeholder="Décrivez votre idée ou remarque…"></textarea>
+
+                <label for="gotify-contact-input" class="gotify-field-label">Contact (facultatif — non recommandé)</label>
+                <input type="text" id="gotify-contact-input" class="gotify-contact-input" maxlength="60" placeholder="Optionnel (ex: pseudo / lien) — aucune réponse garantie">
+
+                <div id="gotify-status-msg" class="gotify-status-msg" aria-live="polite"></div>
+
+                <div class="gotify-actions-row">
+                    <button type="button" class="btn-help-home" onclick="closeGotifyModal()">Annuler</button>
+                    <button type="submit" id="gotify-submit-btn" class="btn-display gotify-submit-btn">Envoyer</button>
+                </div>
+
+                <div class="help-intro gotify-privacy-box">
+                    <p><strong>Zéro log</strong> • Aucune donnée perso enregistrée.</p>
+                    <p>Contact <strong>facultatif (déconseillé)</strong> • Pas de réponse garantie.</p>
+                </div>
+            </form>
+        </div>
+    </div>
+    <!-- Modale recherche d'itinéraire -->
+    <div id="itinerary-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="itinerary-modal-title">
+        <div class="modal-content fullscreen-modal-content itinerary-modal-content">
+            <div class="fullscreen-modal-header">
+                <div class="fullscreen-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+                    </svg>
+                    <h3 id="itinerary-modal-title">Recherche d'itinéraire</h3>
+                </div>
+                <button type="button" class="fullscreen-modal-close" onclick="closeItineraryModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div class="fullscreen-modal-body itin-modal-body">
+                <form id="itinerary-form" class="itin-form" onsubmit="runItinerarySearch(event)">
+                    <div class="itin-field-group itin-field-from">
+                        <label for="itin-from-input" class="itin-label">Départ</label>
+                        <div class="filter-group itin-search-box">
+                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <input type="text" id="itin-from-input" placeholder="Chercher un arrêt de départ (ex: Arènes)" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
+                            <button type="button" id="itin-nearby-btn" class="nearby-input-btn" onclick="locateItineraryDeparture()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                                    <circle cx="12" cy="10" r="3"></circle>
+                                </svg>
+                            </button>
+                            <button type="button" id="itin-clear-from" class="clear-input-btn" onclick="clearItineraryStopInput('from')" style="display: none;" aria-label="Effacer le départ">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                                </svg>
+                            </button>
+                            <ul id="itin-from-suggestions" class="stop-list itin-stop-list" style="display: none;"></ul>
+                        </div>
+                    </div>
+
+                    <div class="itin-field-group itin-field-to">
+                        <label for="itin-to-input" class="itin-label">Arrivée</label>
+                        <div class="filter-group itin-search-box">
+                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <input type="text" id="itin-to-input" placeholder="Chercher un arrêt d'arrivée" autocomplete="off" onfocus="onItineraryStopInput('to', event)" oninput="onItineraryStopInput('to', event)">
+                            <button type="button" id="itin-clear-to" class="clear-input-btn" onclick="clearItineraryStopInput('to')" style="display: none;" aria-label="Effacer l'arrivée">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                                </svg>
+                            </button>
+                            <ul id="itin-to-suggestions" class="stop-list itin-stop-list" style="display: none;"></ul>
+                        </div>
+                    </div>
+
+                    <div class="itin-time-row">
+                        <label for="itin-time-input" class="itin-label">Départ à</label>
+                        <input type="time" id="itin-time-input" class="itin-time-input">
+                        <button type="button" class="btn-help-home itin-now-btn" onclick="setItineraryTimeNow()">Maintenant</button>
+                        <button type="submit" id="itin-submit-btn" class="btn-display itin-submit-btn">Rechercher</button>
+                    </div>
+                </form>
+
+                                <div id="itin-strategy-bar" class="itin-tabs-bar hidden" role="tablist" aria-label="Filtre de trajets">
+                    <button type="button" id="itin-mode-all" role="tab" aria-selected="true" class="itin-tab-btn is-active" onclick="setItineraryMode('all')">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <line x1="8" y1="6" x2="21" y2="6"></line>
+                            <line x1="8" y1="12" x2="21" y2="12"></line>
+                            <line x1="8" y1="18" x2="21" y2="18"></line>
+                            <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                            <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                            <line x1="3" y1="18" x2="3.01" y2="18"></line>
+                        </svg>
+                        <span>Tous</span>
+                    </button>
+                    <button type="button" id="itin-mode-fastest" role="tab" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('fastest')">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                        </svg>
+                        <span>Rapide</span>
+                    </button>
+                    <button type="button" id="itin-mode-zen" role="tab" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('zen')">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path>
+                            <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+                            <line x1="9" y1="9" x2="9.01" y2="9"></line>
+                            <line x1="15" y1="9" x2="15.01" y2="9"></line>
+                        </svg>
+                        <span>Zen</span>
+                    </button>
+                </div>
+
+                <div id="itin-results" class="departures-cards-list itin-results">
+                    <div class="itin-empty-hint">Sélectionnez un départ et une arrivée puis lancez la recherche.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <script src="/script.js?v=v1797440361"></script>
+    <script>
+        (function() {
+            if (window.__tisseoNavHierarchyV1) return;
+            window.__tisseoNavHierarchyV1 = true;
+
+            // Niveaux hiérarchiques : 0 = home, 1 = stop, 2 = panel (fils de l'arrêt)
+            let currentLevel = 0;
+            let ignoreNextPop = false;
+            const openModals = new Set();
+
+            function pushLevel(level, tag) {
+                if (ignoreNextPop) return;
+                try {
+                    history.pushState({
+                        __tisseoNav: true,
+                        level,
+                        tag
+                    }, "", location.href);
+                    currentLevel = level;
+                } catch (e) {}
+            }
+
+            function closeTopModalOnly() {
+                const arr = Array.from(openModals);
+                if (!arr.length) return false;
+                const el = arr[arr.length - 1];
+                openModals.delete(el);
+                if (el && el.style) el.style.display = "none";
+                if (el && el.classList) el.classList.remove("open", "active", "show");
+                if (el && typeof el.close === "function" && el.open) {
+                    try {
+                        el.close();
+                    } catch (e) {}
+                }
+                return true;
+            }
+
+            function applyLevelUI(level) {
+                currentLevel = level;
+                const panel = document.getElementById("stop-panel") || document.getElementById("side-panel") || document.querySelector("[data-stop-panel]");
+                const stopView = document.getElementById("stop-view") || document.querySelector("[data-stop-view]");
+
+                if (level < 2 && panel) {
+                    panel.classList.remove("open", "active", "show");
+                    if (panel.dataset && panel.dataset.hideOnBack === "1") panel.style.display = "none";
+                }
+                if (level < 1) {
+                    if (panel) {
+                        panel.classList.remove("open", "active", "show");
+                    }
+                    if (stopView) {
+                        stopView.classList.remove("open", "active", "show");
+                    }
+                    document.body.classList.remove("stop-active", "panel-open");
+                } else if (level === 1) {
+                    document.body.classList.remove("panel-open");
+                    document.body.classList.add("stop-active");
+                }
+            }
+
+            // Initialise l'état racine si absent
+            try {
+                if (!history.state || !history.state.__tisseoNav) {
+                    history.replaceState({
+                        __tisseoNav: true,
+                        level: 0,
+                        tag: "home"
+                    }, "", location.href);
+                } else {
+                    currentLevel = Number(history.state.level || 0);
+                }
+            } catch (e) {}
+
+            // Détecte l'ouverture des modales via MutationObserver ou attributs/classes
+            const observer = new MutationObserver((mutations) => {
+                for (const m of mutations) {
+                    const el = m.target;
+                    if (!(el instanceof HTMLElement)) continue;
+                    const isModal = el.matches('[role="dialog"], .modal, .modal-backdrop, [data-modal]');
+                    if (!isModal) continue;
+                    const hidden = (el.style.display === "none") || (getComputedStyle(el).display === "none") || (getComputedStyle(el).visibility === "hidden");
+                    if (!hidden) {
+                        if (!openModals.has(el)) {
+                            openModals.add(el);
+                            pushLevel(currentLevel, "modal");
+                        }
+                    } else {
+                        openModals.delete(el);
+                    }
+                }
+            });
+
+            document.addEventListener("DOMContentLoaded", () => {
+                observer.observe(document.body, {
+                    attributes: true,
+                    subtree: true,
+                    attributeFilter: ["style", "class", "open"]
+                });
+            });
+
+            // Détecte les clics ouvrant la vue arrêt ou le panneau (fils de l'arrêt)
+            document.addEventListener("click", (ev) => {
+                const targetEl = ev.target instanceof Element ? ev.target : null;
+                if (!targetEl) return;
+                if (targetEl.closest("[data-open-panel], .open-panel, #open-panel")) {
+                    if (currentLevel < 1) pushLevel(1, "stop");
+                    pushLevel(2, "panel");
+                } else if (targetEl.closest("[data-open-stop], .stop-item, .search-result-stop")) {
+                    pushLevel(1, "stop");
+                }
+            }, true);
+
+            window.addEventListener("popstate", (ev) => {
+                // 1. Si une modale est ouverte, la fermer d'abord
+                if (closeTopModalOnly()) {
+                    return;
+                }
+                // 2. Sinon revenir au niveau précédent (panneau -> arrêt -> home)
+                const st = ev.state && ev.state.__tisseoNav ? ev.state : null;
+                const targetLevel = st ? Math.max(0, Number(st.level || 0)) : Math.max(0, currentLevel - 1);
+                ignoreNextPop = true;
+                applyLevelUI(targetLevel);
+                setTimeout(() => {
+                    ignoreNextPop = false;
+                }, 0);
+            });
+        })();
+    </script>
+</body>
+
+</html>

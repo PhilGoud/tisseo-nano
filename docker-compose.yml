@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: tisseo-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-tisseo}
+      - POSTGRES_USER=${POSTGRES_USER:-tisseo}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - TZ=Europe/Paris
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tisseo -d tisseo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  tisseo:
+    build: .
+    container_name: tisseo
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    labels:
+      - maintenance.auto-update=true
+    ports:
+      - 2015:8000
+    environment:
+      # Paramètres Système & Application
+      - TZ=Europe/Paris
+      - LOG_LEVEL=INFO
+      - FLASK_DEBUG=False
+      # Base PostgreSQL & Chemins
+      - DATABASE_URL=${DATABASE_URL}
+      - DATA_DIR=/app/data
+      - TMP_DIR=/app/tmp
+      # Paramètres API & Cache
+      - GTFS_RT_URL=https://api.tisseo.fr/opendata/gtfsrt/GtfsRt.json
+      - CACHE_DURATION=60
+      - HTTP_TIMEOUT=15
+      # Paramètres Métier
+      - NEARBY_STOPS_LIMIT=5
+      - SEARCH_LIMIT=20
+      - SCHEDULES_LIMIT=150
+      # Paramètres Gotify (suggestions / retours sans log perso)
+      - GOTIFY_URL=${GOTIFY_URL}
+      - GOTIFY_TOKEN=${GOTIFY_TOKEN}
+    volumes:
+      - ./data:/app/data
+      - ./app_tmp:/app/tmp
+      - ./templates:/app/templates:ro
+      - ./script.js:/app/script.js:ro
+      - ./sw.js:/app/sw.js:ro
+      - ./manifest.json:/app/manifest.json:ro
