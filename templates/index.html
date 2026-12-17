@@ -21,7 +21,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="/logo.webp">
-    <link rel="stylesheet" href="/style.css?v=v1797440361">
+    <link rel="stylesheet" href="/style.css?v=v1797468807">
 </head>
 
 <body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
@@ -38,7 +38,8 @@
                     <span>Info-Trafic</span>
                 </h2>
             </div>
-            <div id="alert-filter-badges" class="alert-filter-bar"></div>
+            <div id="trafic-mode-pills" class="crowd-mode-bar trafic-mode-bar" role="group" aria-label="Mode de transport"></div>
+                <div id="alert-filter-badges" class="alert-filter-bar"></div>
             <div id="alerts-container">
                 <div class="skeleton-list">
                     <div class="skeleton-line"></div>
@@ -89,9 +90,11 @@
 
             <!-- Barre supérieure accueil (sans fond) : Gotify à gauche, partage natif à droite -->
             <div id="home-top-utility-bar" class="home-top-utility-bar">
-                <button type="button" id="btn-home-gotify" class="home-utility-icon-btn" onclick="openGotifyModal()" title="Envoyer une suggestion (Gotify)" aria-label="Envoyer une suggestion" style="display: none;">
+                <button type="button" id="btn-home-crowd-alert" class="home-utility-icon-btn" onclick="openCrowdAlertModal('alert')" title="Signaler ou voir une panne" aria-label="Signaler ou voir une panne">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                        <line x1="12" y1="9" x2="12" y2="13"></line>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
                     </svg>
                 </button>
                 <button type="button" id="btn-home-itinerary" class="home-utility-icon-btn" onclick="openItineraryModal()" title="Rechercher un itinéraire" aria-label="Rechercher un itinéraire"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -454,7 +457,133 @@
     </div>
 
 
-    <script src="/script.js?v=v1797440361"></script>
+    
+    <!-- Modale communautaire : Alerter / Voir -->
+    <div id="crowd-alert-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="crowd-alert-modal-title">
+        <div class="modal-content fullscreen-modal-content crowd-alert-modal-content">
+            <div class="fullscreen-modal-header">
+                <div class="fullscreen-modal-title-wrap">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                        <line x1="12" y1="9" x2="12" y2="13"></line>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                    <div class="crowd-modal-title-stack">
+                        <h3 id="crowd-alert-modal-title">Alertes communauté</h3>
+                        <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Tisséo, limité aux utilisateurs de l'application</p>
+                    </div>
+                </div>
+                <button type="button" class="fullscreen-modal-close" onclick="closeCrowdAlertModal()" aria-label="Fermer">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+
+            <div class="fullscreen-modal-body crowd-alert-body">
+                <div class="itin-tabs-bar" role="tablist" aria-label="Onglets alertes">
+                    <button type="button" id="crowd-tab-alert" role="tab" aria-selected="true" class="itin-tab-btn is-active" onclick="switchCrowdAlertTab('alert')">
+                        <span>Alerter</span>
+                    </button>
+                    <button type="button" id="crowd-tab-view" role="tab" aria-selected="false" class="itin-tab-btn" onclick="switchCrowdAlertTab('view')">
+                        <span>Voir</span>
+                    </button>
+                </div>
+
+                <div id="crowd-panel-alert" class="crowd-panel">
+                    <div class="itin-field-group">
+                        <label for="crowd-stop-input" class="itin-label">Arrêt</label>
+                        <div class="filter-group itin-search-box">
+                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <input type="text" id="crowd-stop-input" placeholder="Chercher un arrêt (ex: Jean Jaurès)" autocomplete="off" oninput="onCrowdStopSearchInput()">
+                            <button type="button" id="crowd-nearby-btn" class="nearby-input-btn" onclick="locateCrowdStop()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                                    <circle cx="12" cy="10" r="3"></circle>
+                                </svg>
+                            </button>
+                            <ul id="crowd-stop-suggestions" class="stop-list" style="display: none;"></ul>
+                        </div>
+                    </div>
+
+                    <div id="crowd-mode-row" class="itin-field-group" style="display: none;">
+                        <span class="itin-label">Périmètre transport</span>
+                        <div id="crowd-mode-pills" class="crowd-mode-bar" role="group" aria-label="Périmètre transport"></div>
+                    </div>
+
+                    <div id="crowd-line-row" class="itin-field-group">
+                        <span id="crowd-line-label" class="itin-label">Ligne en panne</span>
+                        <div id="crowd-line-pills" class="stop-badges"></div>
+                        <div class="itin-field-group" id="crowd-category-group" style="display:none;">
+                            <span class="itin-label">Nature du signalement</span>
+                            <div id="crowd-category-pills" class="crowd-category-bar" role="group" aria-label="Nature du signalement">
+                                <button type="button" class="crowd-category-btn is-active" data-category="outage" onclick="setCrowdCategory('outage')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Panne</span></button>
+                                <button type="button" class="crowd-category-btn" data-category="skipped_stop" onclick="setCrowdCategory('skipped_stop')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="6" y1="18" x2="18" y2="6"/></svg><span>Arrêt non desservi</span></button>
+                                <button type="button" class="crowd-category-btn" data-category="pmr_access" onclick="setCrowdCategory('pmr_access')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="5" r="2"/><path d="M11 7l1.5 6h4.5l2 5"/><path d="M12.5 13H9.5"/><path d="M7.5 11.5a5.5 5.5 0 1 0 7.2 5.2"/></svg><span>Accès handicapés</span></button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="crowd-bus-row" class="itin-field-group" style="display: none;">
+                        <label for="crowd-bus-select" class="itin-label">Bus concerné (5 min en arrière)</label>
+                        <select id="crowd-bus-select" class="itin-time-input crowd-select">
+                            <option value="">Passage non listé / autre bus</option>
+                        </select>
+                    </div>
+
+                    <div id="crowd-alert-status" class="gotify-status-msg" aria-live="polite"></div>
+
+                    <div class="crowd-hold-wrap">
+                        <button type="button" id="crowd-hold-send-btn" class="btn-display crowd-hold-btn" aria-label="Maintenez pour envoyer">
+                            <span class="crowd-hold-fill" id="crowd-hold-fill"></span>
+                            <span class="crowd-hold-label" id="crowd-hold-label">Maintenez pour envoyer</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="crowd-panel-view" class="crowd-panel" style="display: none;">
+                    <div class="crowd-view-filters">
+                        <div id="crowd-view-lines-group" class="itin-field-group">
+                            <span class="itin-label">Mode et lignes</span>
+                            <div id="crowd-view-mode-pills" class="crowd-mode-bar crowd-view-mode-bar" role="group" aria-label="Mode de transport"></div>
+                            <div id="crowd-view-line-badges" class="alert-filter-bar crowd-view-line-bar"></div>
+                        </div>
+                        <div class="itin-field-group">
+                            <div class="crowd-prox-header">
+                                <span class="itin-label">Mon secteur (GPS 100 % local)</span>
+                                <button type="button" id="crowd-locate-sector-btn" class="crowd-locate-btn" onclick="locateCrowdUserSector()">
+                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                                        <circle cx="12" cy="10" r="3"></circle>
+                                    </svg>
+                                    <span id="crowd-locate-sector-label">Se localiser</span>
+                                </button>
+                            </div>
+                            <div id="crowd-radius-pills" class="crowd-radius-bar" style="display: none;">
+                                <button type="button" class="crowd-radius-btn is-active" data-radius="" onclick="setCrowdRadius(null)">Tous</button>
+                                <button type="button" class="crowd-radius-btn" data-radius="1" onclick="setCrowdRadius(1)">1 km</button>
+                                <button type="button" class="crowd-radius-btn" data-radius="3" onclick="setCrowdRadius(3)">3 km</button>
+                                <button type="button" class="crowd-radius-btn" data-radius="5" onclick="setCrowdRadius(5)">5 km</button>
+                                <button type="button" class="crowd-radius-btn" data-radius="10" onclick="setCrowdRadius(10)">10 km</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="crowd-alerts-list" class="departures-cards-list"></div>
+                </div>
+
+                <div class="crowd-modal-footer">
+                    <span class="crowd-nolog-note">Zéro log • Aucune donnée personnelle • Localisation sur votre téléphone</span>
+                    <button type="button" id="crowd-footer-suggestion-btn" class="home-clear-recents-btn" onclick="openSuggestionFromCrowdModal()" style="display: none;">Envoyer une suggestion</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/script.js?v=v1797468807"></script>
     <script>
         (function() {
             if (window.__tisseoNavHierarchyV1) return;

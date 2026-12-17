@@ -6,11 +6,11 @@ function fetchWithTimeout(request, timeoutMs = 3500) {
     .finally(() => clearTimeout(timer));
 }
 
-const CACHE_NAME = 'tisseo-v1797440361';
+const CACHE_NAME = 'tisseo-v31';
 const ASSETS = [
     '/',
-    '/style.css?v=v1797440361',
-    '/script.js?v=v1797440361',
+    '/style.css?v=v1797468807',
+    '/script.js?v=v1797468807',
     '/logo.webp',
     '/manifest.json'
 ];

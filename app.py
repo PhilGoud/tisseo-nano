@@ -16,6 +16,7 @@ import logging
 import csv
 import math
 from collections import defaultdict, Counter
+from datetime import datetime
 from flask import Flask, jsonify, render_template, request, send_from_directory, send_file
 import unicodedata
 
@@ -547,7 +548,7 @@ def sync_gtfs_files_to_db(conn):
     )
     if USE_POSTGRES:
         cur.execute(
-            "INSERT INTO gtfs_ingest_meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            "INSERT INTO gtfs_ingest_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             ("gtfs_trips_stop_times", sig),
         )
     else:
@@ -886,7 +887,7 @@ def _load_static_data_inner():
                 if stops_routes_sig:
                     if USE_POSTGRES:
                         cur.execute(
-                            "INSERT INTO gtfs_ingest_meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                            "INSERT INTO gtfs_ingest_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                             ("gtfs_stops_routes", stops_routes_sig),
                         )
                     else:
@@ -1022,6 +1023,17 @@ def _parse_gtfs_rt_payload(conn, data):
                 arr_obj = stop.get('arrival') if isinstance(stop.get('arrival'), dict) else {}
                 arr_time = arr_obj.get('time', 0)
                 delay = arr_obj.get('delay', 0)
+                if isinstance(arr_time, (int, float)) and arr_time > 0 and isinstance(delay, (int, float)) and abs(delay) >= 12 * 3600:
+                    _now = int(time.time())
+                    _best_delay = delay
+                    _best_diff = abs((arr_time + delay) - _now)
+                    for _k in (-2, -1, 1, 2):
+                        _cand = delay + (_k * 86400)
+                        _diff = abs((arr_time + _cand) - _now)
+                        if _diff < _best_diff:
+                            _best_diff = _diff
+                            _best_delay = _cand
+                    delay = _best_delay
                 stop_seq = stop.get('stop_sequence', 0)
                 parsed_stops.append((trip_id, stop_seq, stop_id, arr_time, delay))
 
@@ -2377,6 +2389,169 @@ def api_stop_routes(stop_id):
 _STOP_SCHED_CACHE = {}
 _STOP_SCHED_TTL_SEC = 15.0
 
+
+
+def _encode_bounded_next_theo_header(theo_list, max_encoded_len=2400):
+    if not theo_list:
+        return None
+    kept = []
+    for item in theo_list:
+        candidate = kept + [item]
+        encoded = _url_quote(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")))
+        if len(encoded) > max_encoded_len:
+            break
+        kept = candidate
+    if not kept:
+        return None
+    return _url_quote(json.dumps(kept, ensure_ascii=False, separators=(",", ":")))
+
+
+def _compute_next_theoretical_by_route(grp_ids):
+    if not grp_ids:
+        return []
+    now_ts = int(time.time())
+    lt_now = time.localtime(now_ts)
+    now_sec = lt_now.tm_hour * 3600 + lt_now.tm_min * 60 + lt_now.tm_sec
+    today_ymd = (lt_now.tm_year, lt_now.tm_mon, lt_now.tm_mday)
+
+    ph = ",".join("?" for _ in grp_ids)
+    try:
+        route_rows = query_db(f"""
+            SELECT DISTINCT r.route_id,
+                   COALESCE(r.route_short_name, REPLACE(r.route_id, 'line:', '')) AS route_name,
+                   COALESCE(r.route_color, 'e36c0a') AS route_color,
+                   COALESCE(r.route_text_color, 'ffffff') AS route_text_color
+            FROM stop_routes sr
+            JOIN routes_info r ON sr.route_id = r.route_id
+            WHERE sr.stop_id IN ({ph})
+        """, tuple(grp_ids))
+    except Exception:
+        return []
+
+    if not route_rows:
+        return []
+
+    rids = [r["route_id"] for r in route_rows if r.get("route_id")]
+    if not rids:
+        return []
+    rph = ",".join("?" for _ in rids)
+
+    # 1. Priorité temps réel (stops + trips) : heure estimée = arrival_time + delay
+    rt_next = {}
+    try:
+        rt_rows = query_db(f"""
+            SELECT t.route_id,
+                   s.arrival_time,
+                   COALESCE(s.delay, 0) AS delay,
+                   (s.arrival_time + COALESCE(s.delay, 0)) AS est_ts
+            FROM stops s
+            JOIN trips t ON s.trip_id = t.trip_id
+            WHERE s.stop_id IN ({ph})
+              AND t.route_id IN ({rph})
+              AND s.arrival_time > 0
+              AND (s.arrival_time + COALESCE(s.delay, 0)) >= ?
+            ORDER BY est_ts ASC
+        """, tuple(grp_ids) + tuple(rids) + (now_ts,))
+        for row in (rt_rows or []):
+            rid = row["route_id"]
+            if not rid or rid in rt_next:
+                continue
+            est_ts = int(row["est_ts"] or 0)
+            delay_sec = int(row["delay"] or 0)
+            if est_ts <= 0:
+                continue
+            lt_est = time.localtime(est_ts)
+            is_next_day = (lt_est.tm_year, lt_est.tm_mon, lt_est.tm_mday) != today_ymd
+            rt_next[rid] = {
+                "time_hm": f"{lt_est.tm_hour:02d}:{lt_est.tm_min:02d}",
+                "delayed": bool(round(delay_sec / 60.0) >= 1),
+                "next_day": is_next_day,
+                "rt": True,
+            }
+    except Exception:
+        rt_next = {}
+
+    # 2. Fallback théorique (gtfs_stop_times + gtfs_trips) si pas de temps réel pour la ligne
+    later_min = {}
+    earliest_min = {}
+    missing_rids = [rid for rid in rids if rid not in rt_next]
+    if missing_rids:
+        mrph = ",".join("?" for _ in missing_rids)
+        try:
+            st_rows = query_db(f"""
+                SELECT gt.route_id,
+                       COALESCE(gst.arrival_sec, gst.departure_sec) AS sec_val
+                FROM gtfs_stop_times gst
+                JOIN gtfs_trips gt ON gst.trip_id = gt.trip_id
+                WHERE gst.stop_id IN ({ph})
+                  AND gt.route_id IN ({mrph})
+                  AND COALESCE(gst.arrival_sec, gst.departure_sec) IS NOT NULL
+            """, tuple(grp_ids) + tuple(missing_rids))
+        except Exception:
+            st_rows = []
+
+        for row in (st_rows or []):
+            rid = row["route_id"]
+            sec = row["sec_val"]
+            if rid is None or sec is None:
+                continue
+            sec_int = int(sec)
+            if rid not in earliest_min or sec_int < earliest_min[rid]:
+                earliest_min[rid] = sec_int
+            if sec_int >= now_sec:
+                if rid not in later_min or sec_int < later_min[rid]:
+                    later_min[rid] = sec_int
+
+    out = []
+    seen_route_names = set()
+    for r in route_rows:
+        rid = r["route_id"]
+        rname = str(r.get("route_name") or "").strip()
+        if not rname:
+            continue
+        rname_key = rname.upper()
+        if rname_key in seen_route_names:
+            continue
+        rcolor = str(r.get("route_color") or "e36c0a").lstrip("#")
+        rfg = str(r.get("route_text_color") or "ffffff").lstrip("#")
+
+        if rid in rt_next:
+            info = rt_next[rid]
+            seen_route_names.add(rname_key)
+            out.append({
+                "route_name": rname,
+                "route_color": rcolor,
+                "route_text_color": rfg,
+                "time_hm": info["time_hm"],
+                "delayed": info["delayed"],
+                "next_day": info["next_day"],
+            })
+            continue
+
+        next_day = False
+        chosen = later_min.get(rid)
+        if chosen is None:
+            chosen = earliest_min.get(rid)
+            next_day = chosen is not None
+        if chosen is None:
+            continue
+        norm_sec = int(chosen) % 86400
+        hh = (norm_sec // 3600) % 24
+        mm = (norm_sec % 3600) // 60
+        seen_route_names.add(rname_key)
+        out.append({
+            "route_name": rname,
+            "route_color": rcolor,
+            "route_text_color": rfg,
+            "time_hm": f"{hh:02d}:{mm:02d}",
+            "delayed": False,
+            "next_day": next_day,
+        })
+
+    out.sort(key=lambda x: (1 if x.get("next_day") else 0, x.get("time_hm") or "99:99", x.get("route_name") or ""))
+    return out
+
+
 @app.route("/api/stop_schedules/<path:stop_id>")
 def api_stop_schedules(stop_id):
     now_ts = int(time.time())
@@ -2388,16 +2563,23 @@ def api_stop_schedules(stop_id):
     _ss_now = time.monotonic()
     _ss_hit = _STOP_SCHED_CACHE.get(_ss_key)
     if _ss_hit and (_ss_now - _ss_hit[0]) < _STOP_SCHED_TTL_SEC:
-        _cached_items, _cached_comm, _cached_quais = _ss_hit[1]
-        resp = jsonify(_cached_items)
-        resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+        _cached_items, _cached_comm, _cached_quais, _cached_theo_hdr = _ss_hit[1]
+        _fresh_items = [
+            it for it in _cached_items
+            if ((it.get("arrival_time") or 0) + (it.get("delay") or 0)) >= now_ts
+        ]
+        resp = jsonify(_fresh_items)
+        resp.headers["X-Data-Updated-At"] = str(now_ts)
         if _cached_comm:
             resp.headers["X-Stop-Commune"] = _cached_comm
         if _cached_quais:
             resp.headers["X-Stop-Quais"] = _cached_quais
+        if _cached_theo_hdr:
+            resp.headers["X-Next-Theoretical"] = _cached_theo_hdr
         return resp
     placeholders = ",".join("?" for _ in grp_ids)
     items = []
+    rt_route_names = set()
 
     try:
         rows = query_db(f"""
@@ -2408,6 +2590,7 @@ def api_stop_schedules(stop_id):
                    s.arrival_time,
                    COALESCE(s.delay, 0) AS delay,
                    t.route_id,
+                   COALESCE(t.vehicle_id, '') AS vehicle_id,
                    COALESCE(t.last_stop_name, 'Terminus') AS last_stop_name,
                    COALESCE(t.direction_id, '') AS direction_id,
                    COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) AS route_name,
@@ -2420,13 +2603,40 @@ def api_stop_schedules(stop_id):
             WHERE s.stop_id IN ({placeholders})
               AND s.arrival_time > 0
               AND (s.arrival_time + COALESCE(s.delay, 0)) BETWEEN ? AND ?
-            ORDER BY (s.arrival_time + COALESCE(s.delay, 0)) ASC
-            LIMIT 60
-        """, (*grp_ids, now_ts - 60, horizon_ts))
+            ORDER BY (s.arrival_time + COALESCE(s.delay, 0)) ASC, s.stop_sequence ASC
+            LIMIT 120
+        """, (*grp_ids, now_ts, horizon_ts))
+        seen_trips = set()
+        seen_exact = set()
+        seen_vehicles = set()
         for r in rows:
             d = dict(r)
+            tid = str(d.get("trip_id") or "").strip()
+            if tid:
+                if tid in seen_trips:
+                    continue
+                seen_trips.add(tid)
+            veh = str(d.pop("vehicle_id", "") or "").strip()
+            real_ts = int(d.get("arrival_time") or 0) + int(d.get("delay") or 0)
+            if veh and veh.lower() != "inconnu":
+                v_key = (veh, d.get("route_id"), d.get("direction_id"), real_ts // 60)
+                if v_key in seen_vehicles:
+                    continue
+                seen_vehicles.add(v_key)
+            ex_key = (
+                d.get("route_name"),
+                d.get("direction_id"),
+                d.get("last_stop_name"),
+                int(d.get("arrival_time") or 0),
+                int(d.get("delay") or 0),
+            )
+            if ex_key in seen_exact:
+                continue
+            seen_exact.add(ex_key)
             d["is_realtime"] = True
             d["source"] = "gtfs_rt"
+            if d.get("route_name"):
+                rt_route_names.add(str(d["route_name"]).strip().upper())
             items.append(d)
     except Exception:
         pass
@@ -2452,8 +2662,17 @@ def api_stop_schedules(stop_id):
             LIMIT 60
         """, (*grp_ids, now_ts, horizon_ts))
         seen_metro = set()
+        seen_metro_trips = set()
         for r in m_rows:
             d = dict(r)
+            rname_up = str(d.get("route_name") or "").strip().upper()
+            if rname_up and rname_up in rt_route_names:
+                continue
+            mtid = str(d.get("trip_id") or "").strip()
+            if mtid:
+                if mtid in seen_metro_trips:
+                    continue
+                seen_metro_trips.add(mtid)
             m_key = (d.get("route_name"), d.get("last_stop_name"), int(d.get("arrival_time") or 0) // 60)
             if m_key in seen_metro:
                 continue
@@ -2465,8 +2684,13 @@ def api_stop_schedules(stop_id):
         pass
 
     items.sort(key=lambda x: (x.get("arrival_time") or 0) + (x.get("delay") or 0))
-    resp = jsonify(items[:60])
-    resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+    final_items = items[:60]
+    next_theo_list = _compute_next_theoretical_by_route(grp_ids)
+    resp = jsonify(final_items)
+    resp.headers["X-Data-Updated-At"] = str(now_ts)
+    _bounded_theo_hdr = _encode_bounded_next_theo_header(next_theo_list)
+    if _bounded_theo_hdr:
+        resp.headers["X-Next-Theoretical"] = _bounded_theo_hdr
 
     try:
         comm_row = query_db(
@@ -2494,7 +2718,7 @@ def api_stop_schedules(stop_id):
         _STOP_SCHED_CACHE.clear()
     _STOP_SCHED_CACHE[_ss_key] = (
         time.monotonic(),
-        (items[:60], resp.headers.get("X-Stop-Commune"), resp.headers.get("X-Stop-Quais")),
+        (final_items, resp.headers.get("X-Stop-Commune"), resp.headers.get("X-Stop-Quais"), _bounded_theo_hdr),
     )
     return resp
 
@@ -2527,9 +2751,16 @@ def api_search_stops():
     """, (like_pat, f"%{q_norm}%", like_pat, f"{q_norm}%"))
 
     out = []
+    seen_by_key = {}
     for r in rows:
         d = dict(r)
         sid = d["stop_id"]
+        sname = (d["stop_name"] or "").strip()
+        commune = (d.get("commune") or "").strip()
+        dedup_key = (
+            " ".join(remove_accents(sname).lower().split()),
+            " ".join(remove_accents(commune).lower().split()),
+        )
         grp_ids = list(_resolve_stop_group_ids(sid) or [sid])
         if sid not in grp_ids:
             grp_ids.append(sid)
@@ -2544,15 +2775,29 @@ def api_search_stops():
             ORDER BY r.route_short_name ASC
             LIMIT 12
         """, tuple(grp_ids))
-        out.append({
+        item_routes = [dict(rr) for rr in r_rows]
+
+        existing = seen_by_key.get(dedup_key)
+        if existing is not None:
+            known_shorts = {rt.get("route_short_name") for rt in existing["routes"]}
+            for rt in item_routes:
+                sn = rt.get("route_short_name")
+                if sn and sn not in known_shorts and len(existing["routes"]) < 12:
+                    existing["routes"].append(rt)
+                    known_shorts.add(sn)
+            continue
+
+        entry = {
             "stop_id": sid,
-            "stop_name": d["stop_name"],
+            "stop_name": sname,
             "lat": d["stop_lat"],
             "lon": d["stop_lon"],
-            "commune": d.get("commune") or "",
+            "commune": commune,
             "location_type": d.get("location_type") or "",
-            "routes": [dict(rr) for rr in r_rows],
-        })
+            "routes": item_routes,
+        }
+        seen_by_key[dedup_key] = entry
+        out.append(entry)
         if len(out) >= 15:
             break
 
@@ -2595,13 +2840,427 @@ def api_admin_refresh_static():
         "asset_tag": BOOT_ASSET_TAG,
     })
 
+@app.route("/display")
+@app.route("/display/<path:stop_id>")
+def display_page(stop_id=None):
+    sid = (stop_id or request.args.get("stop_id") or "").strip()
+    stop_name = (request.args.get("stop_name") or "").strip()
+    if sid and not stop_name:
+        try:
+            row = query_db(
+                "SELECT stop_name FROM stops_info WHERE stop_id = ? AND stop_name IS NOT NULL AND TRIM(stop_name) != '' LIMIT 1",
+                (sid,),
+                one=True,
+            )
+            if row:
+                d = dict(row)
+                stop_name = (d.get("stop_name") or "").strip()
+        except Exception:
+            pass
+    if not stop_name:
+        stop_name = f"Arrêt {sid}" if sid else "Panneau d'affichage"
+    return render_template(
+        "display.html",
+        gotify_enabled=GOTIFY_VALID,
+        stop_id=sid,
+        stop_name=stop_name,
+    )
+
+
 @app.route("/debug")
 def debug_page():
     return render_template("debug.html", gotify_enabled=GOTIFY_VALID)
 
+
+import uuid
+
+_CROWD_ALERT_TTL_SEC = 30 * 60
+_CROWD_SPAM_LOCK = threading.Lock()
+_CROWD_LAST_BY_KEY = {}
+
+def _ensure_crowd_category_column(conn):
+    try:
+        if USE_POSTGRES:
+            has_tbl = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='crowd_alerts'"
+            ).fetchone()
+            if not has_tbl:
+                return
+            has_col = conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='crowd_alerts' AND column_name='category'"
+            ).fetchone()
+            if not has_col:
+                conn.execute("ALTER TABLE crowd_alerts ADD COLUMN category TEXT NOT NULL DEFAULT 'outage'")
+        else:
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(crowd_alerts)").fetchall()]
+            if cols and "category" not in cols:
+                conn.execute("ALTER TABLE crowd_alerts ADD COLUMN category TEXT NOT NULL DEFAULT 'outage'")
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+def _ensure_crowd_alerts_table():
+    with _open_db_conn(timeout=10.0) as conn:
+        _ensure_crowd_category_column(conn)
+        c = conn.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS crowd_alerts (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                stop_id TEXT NOT NULL,
+                stop_name TEXT,
+                mode TEXT NOT NULL DEFAULT 'all',
+                line TEXT,
+                vehicle_ref TEXT,
+                confirmations INTEGER NOT NULL DEFAULT 1,
+                created_at BIGINT NOT NULL,
+                updated_at BIGINT NOT NULL,
+                expires_at BIGINT NOT NULL
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_crowd_alerts_exp ON crowd_alerts(expires_at)")
+        conn.commit()
+
+
+def _ensure_crowd_alert_stats_table():
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS crowd_alert_stats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bucket_hour INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'outage',
+                mode TEXT,
+                line TEXT,
+                stop_id TEXT,
+                stop_name TEXT,
+                delta INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_crowd_stats_bucket ON crowd_alert_stats(bucket_hour)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_crowd_stats_line_cat ON crowd_alert_stats(line, category)"
+        )
+        conn.commit()
+
+
+def _record_crowd_stat(now_ts, event_type, category="outage", mode=None, line=None, stop_id=None, stop_name=None, delta=1):
+    try:
+        _ensure_crowd_alert_stats_table()
+        bucket_hour = int(now_ts) - (int(now_ts) % 3600)
+        cat = str(category or "outage").strip().lower()
+        if cat not in ("outage", "skipped_stop", "pmr_access"):
+            cat = "outage"
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO crowd_alert_stats
+                    (bucket_hour, event_type, category, mode, line, stop_id, stop_name, delta)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    bucket_hour,
+                    str(event_type),
+                    cat,
+                    (str(mode).strip() if mode else None),
+                    (str(line).strip() if line else None),
+                    (str(stop_id).strip() if stop_id else None),
+                    (str(stop_name).strip() if stop_name else None),
+                    int(delta),
+                ),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _purge_expired_crowd_alerts(now_ts):
+    _ensure_crowd_alerts_table()
+    with _open_db_conn(timeout=10.0) as conn:
+        conn.execute("DELETE FROM crowd_alerts WHERE expires_at <= ? OR kind != ?", (int(now_ts), "outage"))
+        conn.commit()
+
+def _infer_transport_mode(route_short_name, route_type=None):
+    if route_type is not None:
+        try:
+            rt = int(route_type)
+            if rt == 1:
+                return "metro"
+            if rt == 0:
+                return "tram"
+            if rt == 3:
+                return "bus"
+        except (TypeError, ValueError):
+            pass
+    code = str(route_short_name or "").strip().upper()
+    if re.match(r"^T\d+$", code):
+        return "tram"
+    if code in {"A", "B", "C"}:
+        return "metro"
+    return "bus"
+
+@app.route("/api/crowd_alerts", methods=["GET"])
+def api_crowd_alerts_list():
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    line_q = (request.args.get("line") or "").strip().lower()
+    lat = request.args.get("lat", type=float)
+    lon = request.args.get("lon", type=float)
+    radius_km = request.args.get("radius_km", type=float)
+
+    _ensure_stop_group_index()
+    coords_map = _STOP_GROUP_INDEX.get("coords") or {}
+    by_id = _STOP_GROUP_INDEX.get("by_id") or {}
+
+    rows = query_db("SELECT * FROM crowd_alerts WHERE expires_at > ? ORDER BY updated_at DESC", (now_ts,))
+    out = []
+    for r in rows or []:
+        d = dict(r)
+        sid = d["stop_id"]
+        grp = _resolve_stop_group_ids(sid) or [sid]
+        c = coords_map.get(sid)
+        if not c:
+            for g in grp:
+                if g in coords_map:
+                    c = coords_map[g]
+                    break
+        dist_km = None
+        d["stop_lat"] = c[0] if c is not None else None
+        d["stop_lon"] = c[1] if c is not None else None
+
+        if line_q:
+            raw_lines = [x.strip().lower() for x in (d.get("line") or "").split(",") if x.strip()]
+            if line_q not in raw_lines:
+                continue
+
+        ref_ts = int(d.get("updated_at") or d.get("created_at") or now_ts)
+        d["age_sec"] = max(0, int(now_ts) - ref_ts)
+        d["stop_name"] = d.get("stop_name") or (by_id.get(sid, {}).get("stop_name") or sid)
+        raw_c = str(d.get("category") or "outage").strip().lower()
+        d["category"] = raw_c if raw_c in ("outage", "skipped_stop", "pmr_access") else "outage"
+        d["group_ids"] = grp
+        d["distance_km"] = dist_km
+        d["remaining_sec"] = max(0, int(d["expires_at"]) - now_ts)
+        out.append(d)
+
+    route_colors = {}
+    try:
+        for rr in query_db("SELECT route_short_name, COALESCE(NULLIF(TRIM(route_color), ''), 'e36c0a') AS bg, COALESCE(NULLIF(TRIM(route_text_color), ''), 'ffffff') AS fg FROM routes_info WHERE route_short_name IS NOT NULL AND TRIM(route_short_name) != ''"):
+            sn = (rr["route_short_name"] or "").strip()
+            if sn and sn not in route_colors:
+                route_colors[sn] = [rr["bg"] or "e36c0a", rr["fg"] or "ffffff"]
+    except Exception:
+        pass
+
+    return jsonify({"ok": True, "alerts": out, "route_colors": route_colors, "now_ts": now_ts})
+
+@app.route("/api/crowd_alerts", methods=["POST"])
+def api_crowd_alerts_create():
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    payload = request.get_json(silent=True) or {}
+    raw_kind = (payload.get("kind") or "outage").strip().lower()
+    if raw_kind != "outage":
+        return jsonify({"ok": False, "error": "Seuls les signalements de panne sont autorisés"}), 400
+    kind = "outage"
+    stop_id = (payload.get("stop_id") or "").strip()
+    mode = (payload.get("mode") or "all").strip().lower()
+    line = (payload.get("line") or "").strip()
+    vehicle_ref = (payload.get("vehicle_ref") or "").strip()[:60]
+    raw_cat = str(payload.get("category") or "outage").strip().lower()
+    category = raw_cat if raw_cat in ("outage", "skipped_stop", "pmr_access") else "outage"
+    if category == "pmr_access":
+        line = ""
+    if not stop_id:
+        return jsonify({"ok": False, "error": "Arrêt requis"}), 400
+    if mode not in {"all", "bus", "metro", "tram"}:
+        mode = "all"
+    if kind == "outage" and not line and category != "pmr_access":
+        return jsonify({"ok": False, "error": "Ligne obligatoire pour une panne"}), 400
+    if kind == "outage" and mode in {"metro", "tram"}:
+        vehicle_ref = ""
+
+    def _parse_lines_ordered(raw_line_str):
+        out = []
+        seen = set()
+        for part in str(raw_line_str or "").split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            key = tok.upper()
+            if key not in seen:
+                seen.add(key)
+                out.append(tok)
+        return out
+
+    req_lines = _parse_lines_ordered(line)
+    req_lines_norm = ",".join(sorted(x.upper() for x in req_lines))
+    dedup_key = f"{kind}|{category}|{stop_id}|{mode}|{req_lines_norm}|{vehicle_ref.lower()}"
+    with _CROWD_SPAM_LOCK:
+        prev_ts = _CROWD_LAST_BY_KEY.get(dedup_key, 0)
+        if now_ts - prev_ts < 5:
+            return jsonify({"ok": False, "error": "Signalement déjà pris en compte à l'instant."}), 429
+        _CROWD_LAST_BY_KEY[dedup_key] = now_ts
+
+    _ensure_stop_group_index()
+    by_id = _STOP_GROUP_INDEX.get("by_id") or {}
+    stop_name = (payload.get("stop_name") or "").strip() or (by_id.get(stop_id, {}).get("stop_name") or stop_id)
+    exp_ts = now_ts + _CROWD_ALERT_TTL_SEC
+
+    _ensure_crowd_alerts_table()
+    with _open_db_conn(timeout=10.0) as conn:
+        _ensure_crowd_category_column(conn)
+        c = conn.cursor()
+        candidates = c.execute(
+            """SELECT id, line, confirmations, COALESCE(category, 'outage') AS category
+               FROM crowd_alerts
+               WHERE kind = ? AND stop_id = ? AND mode = ?
+                 AND COALESCE(LOWER(vehicle_ref), '') = LOWER(?)
+                 AND expires_at > ?
+               ORDER BY updated_at DESC""",
+            (kind, stop_id, mode, vehicle_ref, now_ts),
+        ).fetchall()
+
+        matched_row = None
+        for cand in candidates:
+            d_c = dict(cand)
+            c_cat = str(d_c.get("category") or "outage").strip().lower()
+            if c_cat != category:
+                continue
+            ex_lines = _parse_lines_ordered(d_c.get("line"))
+            ex_set = {x.upper() for x in ex_lines}
+            req_set = {x.upper() for x in req_lines}
+            if req_set.issubset(ex_set):
+                matched_row = (d_c, ex_lines, False)
+                break
+            if ex_set.issubset(req_set) or (ex_set & req_set):
+                merged_lines = list(ex_lines)
+                seen_m = {x.upper() for x in merged_lines}
+                for rl in req_lines:
+                    if rl.upper() not in seen_m:
+                        seen_m.add(rl.upper())
+                        merged_lines.append(rl)
+                matched_row = (d_c, merged_lines, True)
+                break
+
+        if matched_row:
+            d_ex, final_lines, lines_expanded = matched_row
+            alert_id = d_ex["id"]
+            new_conf = int(d_ex["confirmations"] or 1) + 1
+            new_line_str = ", ".join(final_lines) if final_lines else None
+            c.execute(
+                "UPDATE crowd_alerts SET line = ?, confirmations = ?, updated_at = ?, expires_at = ? WHERE id = ?",
+                (new_line_str, new_conf, now_ts, exp_ts, alert_id),
+            )
+            _record_crowd_stat(
+                now_ts,
+                "merged",
+                category=category,
+                mode=mode,
+                line=new_line_str,
+                stop_id=stop_id,
+                stop_name=stop_name,
+                delta=1,
+            )
+            conn.commit()
+            return jsonify({
+                "ok": True,
+                "id": alert_id,
+                "line": new_line_str,
+                "confirmations": new_conf,
+                "expires_at": exp_ts,
+                "merged": True,
+                "completed": lines_expanded,
+            })
+
+        alert_id = uuid.uuid4().hex[:12]
+        c.execute(
+            """INSERT INTO crowd_alerts
+               (id, kind, stop_id, stop_name, mode, line, vehicle_ref, category, confirmations, created_at, updated_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+            (alert_id, kind, stop_id, stop_name, mode, line or None, vehicle_ref or None, category, now_ts, now_ts, exp_ts),
+        )
+        conn.commit()
+
+    return jsonify({"ok": True, "id": alert_id, "confirmations": 1, "expires_at": exp_ts, "merged": False}), 201
+
+@app.route("/api/crowd_alerts/<alert_id>/confirm", methods=["POST"])
+def api_crowd_alerts_confirm(alert_id):
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    exp_ts = now_ts + _CROWD_ALERT_TTL_SEC
+    with _open_db_conn(timeout=10.0) as conn:
+        c = conn.cursor()
+        row = c.execute("SELECT id, confirmations FROM crowd_alerts WHERE id = ? AND expires_at > ?", (alert_id, now_ts)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Alerte introuvable ou expirée"}), 404
+        new_conf = int(dict(row)["confirmations"] or 1) + 1
+        c.execute("UPDATE crowd_alerts SET confirmations = ?, updated_at = ?, expires_at = ? WHERE id = ?", (new_conf, now_ts, exp_ts, alert_id))
+        conn.commit()
+    _record_crowd_stat(now_ts, "confirm", delta=1)
+    return jsonify({"ok": True, "id": alert_id, "confirmations": new_conf, "expires_at": exp_ts})
+
+@app.route("/api/crowd_alerts/<alert_id>/resolve", methods=["POST"])
+def api_crowd_alerts_resolve(alert_id):
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    with _open_db_conn(timeout=10.0) as conn:
+        c = conn.cursor()
+        row = c.execute("SELECT id, expires_at FROM crowd_alerts WHERE id = ? AND expires_at > ?", (alert_id, now_ts)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Alerte introuvable ou expirée"}), 404
+        exp_old = int(dict(row)["expires_at"] or now_ts)
+        rem_sec = max(0, exp_old - now_ts)
+        new_rem = rem_sec // 2
+        if new_rem < 60:
+            c.execute("DELETE FROM crowd_alerts WHERE id = ?", (alert_id,))
+            conn.commit()
+            return jsonify({"ok": True, "id": alert_id, "resolved": True, "remaining_sec": 0, "ts": now_ts})
+        new_exp = now_ts + new_rem
+        c.execute("UPDATE crowd_alerts SET expires_at = ?, updated_at = ? WHERE id = ?", (new_exp, now_ts, alert_id))
+        conn.commit()
+    return jsonify({"ok": True, "id": alert_id, "resolved": False, "remaining_sec": new_rem, "expires_at": new_exp, "ts": now_ts})
+
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8000, debug=FLASK_DEBUG)
 
+
+
+@app.route("/api/crowd_alerts/<alert_id>/unconfirm", methods=["POST"])
+def api_crowd_alerts_unconfirm(alert_id):
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    with _open_db_conn(timeout=10.0) as conn:
+        c = conn.cursor()
+        row = c.execute("SELECT id, confirmations FROM crowd_alerts WHERE id = ? AND expires_at > ?", (alert_id, now_ts)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Alerte introuvable ou expirée"}), 404
+        new_conf = max(1, int(dict(row)["confirmations"] or 1) - 1)
+        c.execute("UPDATE crowd_alerts SET confirmations = ?, updated_at = ? WHERE id = ?", (new_conf, now_ts, alert_id))
+        conn.commit()
+    return jsonify({"ok": True, "id": alert_id, "confirmations": new_conf, "ts": now_ts})
+
+@app.route("/api/crowd_alerts/<alert_id>/unresolve", methods=["POST"])
+def api_crowd_alerts_unresolve(alert_id):
+    now_ts = int(time.time())
+    _purge_expired_crowd_alerts(now_ts)
+    with _open_db_conn(timeout=10.0) as conn:
+        c = conn.cursor()
+        row = c.execute("SELECT id, expires_at FROM crowd_alerts WHERE id = ? AND expires_at > ?", (alert_id, now_ts)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Alerte introuvable ou expirée"}), 404
+        exp_old = int(dict(row)["expires_at"] or now_ts)
+        rem_sec = max(0, exp_old - now_ts)
+        restored_exp = min(now_ts + _CROWD_ALERT_TTL_SEC, now_ts + rem_sec * 2)
+        c.execute("UPDATE crowd_alerts SET expires_at = ?, updated_at = ? WHERE id = ?", (restored_exp, now_ts, alert_id))
+        conn.commit()
+    return jsonify({"ok": True, "id": alert_id, "expires_at": restored_exp, "ts": now_ts})
 
 @app.route("/api/feedback", methods=["POST"])
 def api_feedback():
