@@ -1,24 +1,24 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: tisseo-db
+    container_name: tousteo-db
     restart: unless-stopped
     environment:
-      - POSTGRES_DB=${POSTGRES_DB:-tisseo}
-      - POSTGRES_USER=${POSTGRES_USER:-tisseo}
+      - POSTGRES_DB=${POSTGRES_DB:-tousteo}
+      - POSTGRES_USER=${POSTGRES_USER:-tousteo}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - TZ=Europe/Paris
     volumes:
       - ./pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tisseo -d tisseo"]
+      test: ["CMD-SHELL", "pg_isready -U tousteo -d tousteo"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  tisseo:
+  tousteo:
     build: .
-    container_name: tisseo
+    container_name: tousteo
     restart: unless-stopped
     depends_on:
       db:
@@ -26,7 +26,7 @@ services:
     labels:
       - maintenance.auto-update=true
     ports:
-      - 2015:8000
+      - 2016:8000
     environment:
       # Paramètres Système & Application
       - TZ=Europe/Paris

@@ -81,7 +81,7 @@ def resolve_stop(query, fallback_id, fallback_name):
             pass
     return fallback_id, fallback_name
 
-print(f"Benchmark Tisséo Nano -> {BASE} ({datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})")
+print(f"Benchmark Toustéo -> {BASE} ({datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})")
 
 jj_id, jj_name = resolve_stop("Jean Jaurès", "stop_area:SA_1707", "Jean Jaurès")
 ar_id, ar_name = resolve_stop("Arènes", "stop_area:SA_364", "Arènes")

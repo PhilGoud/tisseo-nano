@@ -59,7 +59,7 @@ const INITIAL_SCHEDULES_LIMIT = 8;
 const MAX_VISIBLE_SCHEDULES = 25;
 const MAX_FAVORITES = 6;
 let visibleSchedulesLimit = INITIAL_SCHEDULES_LIMIT;
-const STORAGE_KEY = 'tisseo_nano_state_v1';
+const STORAGE_KEY = 'tousteo_nano_state_v1';
 
 function prefersReducedMotion() {
     return typeof window !== 'undefined' &&
@@ -327,7 +327,7 @@ function renderPresetFilterPills(stopId, linesParam) {
             const fg = `#${info.text_color}`;
             if (mode && mode !== 'all') {
                 const dirLabel = (info.dirs && info.dirs[mode]) ? info.dirs[mode] : mode;
-                pills.push(`<span class="badge" style="background-color: ${bg}; color: ${fg};">${route}<span class="badge-dir">→ ${dirLabel}</span></span>`);
+                pills.push(`<span class="badge" style="background-color: ${bg}; color: ${fg};">${route}<span class="badge-dir">${dirLabel}</span></span>`);
             } else {
                 pills.push(`<span class="badge" style="background-color: ${bg}; color: ${fg};">${route}</span>`);
             }
@@ -440,18 +440,36 @@ window.toggleRouteFilter = function(routeName) {
     const dirs = routeDirectionsMap.get(routeName) || [];
     const current = selectedRouteFilters.get(routeName);
 
-    if (!current) {
-        selectedRouteFilters.set(routeName, 'all');
-    } else if (current === 'all' && dirs.length >= 2) {
-        selectedRouteFilters.set(routeName, dirs[0].dir_key);
-    } else if (dirs.length >= 2 && current === dirs[0].dir_key) {
-        selectedRouteFilters.set(routeName, dirs[1].dir_key);
+    if (dirs.length < 2) {
+        if (!current) {
+            const singleDirKey = (dirs[0] && dirs[0].dir_key !== undefined && String(dirs[0].dir_key).trim() !== '')
+                ? String(dirs[0].dir_key).trim()
+                : 'all';
+            selectedRouteFilters.set(routeName, singleDirKey);
+        } else {
+            selectedRouteFilters.delete(routeName);
+        }
     } else {
-        selectedRouteFilters.delete(routeName);
+        if (!current) {
+            selectedRouteFilters.set(routeName, 'all');
+        } else if (current === 'all') {
+            selectedRouteFilters.set(routeName, dirs[0].dir_key);
+        } else if (current === dirs[0].dir_key) {
+            selectedRouteFilters.set(routeName, dirs[1].dir_key);
+        } else {
+            selectedRouteFilters.delete(routeName);
+        }
     }
 
     visibleSchedulesLimit = INITIAL_SCHEDULES_LIMIT;
-    applyRouteFilter();
+    window._allowFilterStagger = false;
+    applyRouteFilter({ skipReveal: true });
+    if (currentFilteredStopId && typeof refreshActiveIndexSchedules === 'function') {
+        clearTimeout(window._toggleBoardSyncTimer);
+        window._toggleBoardSyncTimer = setTimeout(() => {
+            refreshActiveIndexSchedules({ fromFilterToggle: true });
+        }, 60);
+    }
 };
 
 window.showMoreSchedules = function() {
@@ -501,6 +519,15 @@ function syncStopQuaisFromHeader(res) {
             const parsed = JSON.parse(decodeURIComponent(rawQuais));
             if (Array.isArray(parsed) && parsed.length === 2) {
                 currentStopQuais = parsed;
+                const sid = (typeof currentFilteredStopId !== 'undefined' && currentFilteredStopId) || '';
+                if (sid && typeof getSavedState === 'function' && typeof updateSavedState === 'function') {
+                    const saved = getSavedState();
+                    const cache = { ...(saved.stop_quais_cache || {}) };
+                    if (JSON.stringify(cache[sid]) !== JSON.stringify(parsed)) {
+                        cache[sid] = parsed;
+                        updateSavedState({ stop_quais_cache: cache });
+                    }
+                }
                 return;
             }
         } catch (e) {
@@ -713,22 +740,25 @@ function syncTheoreticalFooterInContainer(listContainer, stopId) {
     anchorAfter.insertAdjacentHTML('afterend', html);
 }
 
-function applyRouteFilter() {
+let _filterSyncDepth = 0;
+function applyRouteFilter(opts = {}) {
+    const skipReveal = Boolean(opts && opts.skipReveal);
     const hasFilter = selectedRouteFilters.size > 0;
     const isDisplay = document.body.dataset.page === 'display';
-    const limit = isDisplay ? MAX_VISIBLE_SCHEDULES : visibleSchedulesLimit;
+    const limit = Number.MAX_SAFE_INTEGER;
 
     document.querySelectorAll('#stop-schedule-container .badge.filter-badge, #display-stop-badges .badge.filter-badge').forEach(badge => {
         const route = badge.dataset.route;
         const dirs = routeDirectionsMap.get(route) || [];
         const mode = selectedRouteFilters.get(route);
 
-        if (!mode || mode === 'all') {
+        const nextBadgeHtml = (!mode || mode === 'all')
+            ? route
+            : `${route}<span class="badge-dir">${(dirs.find(d => d.dir_key === mode)?.label) || mode}</span>`;
+        if (mode && mode !== 'all') {
+            if (badge.innerHTML !== nextBadgeHtml) badge.innerHTML = nextBadgeHtml;
+        } else if (badge.childElementCount > 0 || badge.textContent !== route) {
             badge.textContent = route;
-        } else {
-            const dirObj = dirs.find(d => d.dir_key === mode);
-            const dirLabel = dirObj ? dirObj.label : mode;
-            badge.innerHTML = `${route}<span class="badge-dir">→ ${dirLabel}</span>`;
         }
 
         if (!hasFilter) {
@@ -737,9 +767,11 @@ function applyRouteFilter() {
         } else if (mode) {
             badge.classList.add('is-selected');
             badge.classList.remove('is-dimmed');
-            if (mode === 'all' && dirs.length >= 2) {
+            if (dirs.length < 2) {
+                badge.title = `Filtre actif ${route} — cliquer pour désactiver`;
+            } else if (mode === 'all') {
                 badge.title = `Ligne ${route} (2 sens) — cliquer pour filtrer vers ${dirs[0].label}`;
-            } else if (dirs.length >= 2 && mode === dirs[0].dir_key) {
+            } else if (mode === dirs[0].dir_key) {
                 badge.title = `Direction ${dirs[0].label} — cliquer pour filtrer vers ${dirs[1].label}`;
             } else {
                 badge.title = `Cliquer pour réinitialiser le filtre ${route}`;
@@ -753,6 +785,13 @@ function applyRouteFilter() {
 
     const listContainer = document.querySelector('#stop-schedule-container .departures-cards-list, #schedules-body');
     if (listContainer) {
+        listContainer.setAttribute('data-filter-anim', 'off');
+        clearTimeout(listContainer._filterAnimTimer);
+        listContainer._filterAnimTimer = setTimeout(() => {
+            if (listContainer && listContainer.isConnected) {
+                listContainer.removeAttribute('data-filter-anim');
+            }
+        }, 260);
         const cards = listContainer.querySelectorAll('[data-route]');
         if (cards.length > 0) {
             let totalMatching = 0;
@@ -790,18 +829,18 @@ function applyRouteFilter() {
                     }
                 }
 
-                if (match && totalMatching < MAX_VISIBLE_SCHEDULES) {
+                if (match) {
                     totalMatching++;
                     if (visibleCount < limit) {
                         const wasHidden = card.style.display === 'none';
                         card.style.display = '';
                         card.style.setProperty('--stagger-idx', String(Math.min(visibleCount, 10)));
-                        if (wasHidden && !prefersReducedMotion()) {
+                        card.classList.remove('is-revealing-more');
+                        card.style.removeProperty('--reveal-delay');
+                        if (wasHidden && !skipReveal && !prefersReducedMotion() && window._allowFilterStagger) {
                             if (typeof window._newlyRevealedCount !== 'number') window._newlyRevealedCount = 0;
-                            const delayMs = Math.min(window._newlyRevealedCount, 10) * 45;
+                            const delayMs = Math.min(window._newlyRevealedCount, 2) * 25;
                             window._newlyRevealedCount++;
-                            card.classList.remove('is-revealing-more');
-                            void card.offsetHeight;
                             card.style.setProperty('--reveal-delay', `${delayMs}ms`);
                             card.classList.add('is-revealing-more');
                         }
@@ -836,12 +875,7 @@ function applyRouteFilter() {
             }
 
             const moreContainer = document.getElementById('schedules-more-container');
-            if (moreContainer) {
-                const remaining = totalMatching - visibleCount;
-                moreContainer.innerHTML = (!isDisplay && remaining > 0)
-                    ? `<button type="button" class="btn-load-more" onclick="showMoreSchedules()">Voir plus (${remaining})</button>`
-                    : '';
-            }
+            if (moreContainer) moreContainer.innerHTML = '';
         }
     }
 
@@ -1008,6 +1042,96 @@ function renderSkeleton(lines = 4) {
     return `<div class="skeleton-list">${'<div class="skeleton-line"></div>'.repeat(lines)}</div>`;
 }
 
+
+const _BOARD_MISSING_THEO_MEM = new Map();
+
+function _buildStopBoardUrl(stopId, limit = 120) {
+    const params = new URLSearchParams();
+    const linesParam = (typeof serializeRouteFilters === 'function') ? serializeRouteFilters() : null;
+    if (linesParam) params.set('lines', linesParam);
+    const quaiParam = (typeof getCurrentActiveQuaiParam === 'function') ? getCurrentActiveQuaiParam() : null;
+    if (quaiParam) params.set('quai', quaiParam);
+    params.set('limit', String(limit));
+    return `/api/stop_board/${encodeURIComponent(stopId)}?${params.toString()}`;
+}
+
+let _STOP_BOARD_ABORT = null;
+let _STOP_BOARD_SEQ = 0;
+
+async function fetchStopBoardData(stopId, limit = 120) {
+    const seq = ++_STOP_BOARD_SEQ;
+    if (_STOP_BOARD_ABORT) {
+        try { _STOP_BOARD_ABORT.abort(); } catch (_) {}
+    }
+    const ctrl = new AbortController();
+    _STOP_BOARD_ABORT = ctrl;
+    const res = await fetch(_buildStopBoardUrl(stopId, limit), { signal: ctrl.signal });
+    if (seq !== _STOP_BOARD_SEQ) return null;
+    if (typeof syncServerUpdatedAt === 'function') syncServerUpdatedAt(res);
+    if (typeof syncStopQuaisFromHeader === 'function') syncStopQuaisFromHeader(res);
+    if (typeof syncNextTheoreticalFromHeader === 'function') syncNextTheoreticalFromHeader(res, stopId);
+    if (!res.ok) {
+        return { ok: false, status: res.status, schedules: [], routes: [], missing_theoretical: [], commune: '' };
+    }
+    const data = await res.json();
+    const missing = Array.isArray(data && data.missing_theoretical) ? data.missing_theoretical : [];
+    _BOARD_MISSING_THEO_MEM.set(stopId, missing);
+    if (typeof _NEXT_THEO_MEM !== 'undefined' && Array.isArray(data && data.theoretical_next)) {
+        _NEXT_THEO_MEM.set(stopId, data.theoretical_next);
+    }
+    return data;
+}
+
+
+
+const TOUSTEO_BOARD_ICON_SVG = `<svg class="tousteo-board-svg" viewBox="0 0 32 24" width="32" height="24" aria-hidden="true">
+    <rect x="1.5" y="1.5" width="29" height="21" fill="#f7c815" stroke="#1b264f" stroke-width="1.3"></rect>
+    <line x1="3.8" y1="6.8" x2="14.2" y2="6.8" stroke="#1b264f" stroke-width="1.75" stroke-linecap="square"></line>
+    <path d="M23.0 1.5 A4.2 4.2 0 1 0 30.2 6.8" fill="none" stroke="#1b264f" stroke-width="1.0" stroke-linecap="square"></path>
+    <text x="26.4" y="5.5" transform="translate(26.4, 5.5) scale(0.85, 1.25) translate(-26.4, -5.5)" text-anchor="middle" font-size="2.7" font-weight="800" font-family="system-ui, -apple-system, sans-serif" fill="#1b264f">BUS</text>
+    <rect x="3.2" y="11.6" width="25.6" height="7.8" fill="#14131c"></rect>
+    <g opacity="0.62">
+        <line x1="5.2" y1="13.6" x2="7.4" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="9.2" y1="13.6" x2="19.2" y2="13.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="23.8" y1="13.6" x2="26.8" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="5.2" y1="15.6" x2="7.4" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="9.2" y1="15.6" x2="17.6" y2="15.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="24.4" y1="15.6" x2="26.8" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="5.2" y1="17.6" x2="7.4" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="9.2" y1="17.6" x2="16.2" y2="17.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
+        <line x1="23.2" y1="17.6" x2="26.8" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
+    </g>
+</svg>`;
+
+function getCachedStopRoutes(stopId) {
+    if (!stopId || typeof getSavedState !== 'function') return [];
+    const saved = getSavedState();
+    const cache = saved && saved.stop_routes_cache;
+    if (!cache || typeof cache !== 'object') return [];
+    if (Array.isArray(cache[stopId]) && cache[stopId].length) return cache[stopId];
+    const meta = saved.routes_meta;
+    if (meta && typeof meta === 'object') {
+        return Object.entries(meta).map(([route_short_name, info]) => ({
+            route_short_name,
+            route_color: (info && info.color) || 'e36c0a',
+            route_text_color: (info && info.text_color) || 'ffffff'
+        }));
+    }
+    return [];
+}
+
+function saveStopRoutesCache(stopId, routes) {
+    if (!stopId || !Array.isArray(routes) || !routes.length || typeof getSavedState !== 'function') return;
+    const saved = getSavedState();
+    const cache = { ...(saved.stop_routes_cache || {}) };
+    cache[stopId] = routes.map(r => ({
+        route_short_name: r.route_short_name,
+        route_color: r.route_color,
+        route_text_color: r.route_text_color
+    }));
+    updateSavedState({ stop_routes_cache: cache });
+}
+
 async function fetchStopRoutes(stopId) {
     if (!stopId) return [];
     try {
@@ -1062,7 +1186,7 @@ function syncServerUpdatedAt(res) {
 
 function formatServerUpdatedLabel() {
     if (!serverUpdatedAt) {
-        return 'Données temps réel Tisséo';
+        return 'Données temps réel Toustéo';
     }
     const d = new Date(serverUpdatedAt * 1000);
     const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -1070,9 +1194,9 @@ function formatServerUpdatedLabel() {
     return `Mis à jour le ${dateStr} à ${timeStr}`;
 }
 
-const _FUTURE_SCHED_CACHE_KEY = 'tisseo_nano_future_schedules_v2';
-const _TRIP_CACHE_KEY = 'tisseo_nano_trip_cache_v1';
-try { localStorage.removeItem('tisseo_nano_future_schedules_v1'); } catch (_) {}
+const _FUTURE_SCHED_CACHE_KEY = 'tousteo_nano_future_schedules_v2';
+const _TRIP_CACHE_KEY = 'tousteo_nano_trip_cache_v1';
+try { localStorage.removeItem('tousteo_nano_future_schedules_v1'); } catch (_) {}
 
 const _jsonStorageMem = new Map();
 function _readJsonStorage(key, fallback) {
@@ -1194,7 +1318,7 @@ function escapeHtml(val) {
         .replace(/'/g, '&#39;');
 }
 
-const _NEXT_THEO_CACHE_KEY = 'tisseo_nano_next_theo_v1';
+const _NEXT_THEO_CACHE_KEY = 'tousteo_nano_next_theo_v1';
 const _NEXT_THEO_MEM = new Map();
 
 function syncNextTheoreticalFromHeader(res, stopId) {
@@ -1204,9 +1328,21 @@ function syncNextTheoreticalFromHeader(res, stopId) {
         if (!rawHdr) return;
         const parsed = JSON.parse(decodeURIComponent(rawHdr));
         if (Array.isArray(parsed)) {
-            _NEXT_THEO_MEM.set(stopId, parsed);
+            const normalized = parsed.map(it => {
+                if (!it || typeof it !== 'object') return it;
+                return {
+                    route_name: it.route_name || it.r || '',
+                    route_color: it.route_color || it.c || 'e36c0a',
+                    route_text_color: it.route_text_color || it.t || 'ffffff',
+                    time_hm: it.time_hm || it.h || '',
+                    delayed: Boolean(it.delayed || it.dl),
+                    next_day: Boolean(it.next_day || it.nd),
+                    dir: it.dir || it.d || it.direction || it.headsign || it.last_stop_name || '',
+                };
+            });
+            _NEXT_THEO_MEM.set(stopId, normalized);
             const store = _readJsonStorage(_NEXT_THEO_CACHE_KEY, {});
-            store[stopId] = parsed;
+            store[stopId] = normalized;
             _writeJsonStorage(_NEXT_THEO_CACHE_KEY, store);
         }
     } catch (_) {}
@@ -1246,42 +1382,222 @@ function formatHomeTheoreticalFallbackText(stopId, routeFilterStr) {
     const picked = candidates.slice(0, limit);
     if (!picked.length) return '';
 
+    const fmtTheoItem = (p, single) => {
+        const dirTxt = String((p && (p.dir || p.direction || p.headsign || p.last_stop_name)) || '').trim();
+        const dirSuffix = dirTxt ? ` - ${escapeHtml(dirTxt)}` : '';
+        return single
+            ? `<strong>${escapeHtml(p.route_name)} à ${escapeHtml(p.time_hm)}</strong>${dirSuffix}`
+            : `${escapeHtml(p.route_name)} <strong>${escapeHtml(p.time_hm)}</strong>${dirSuffix}`;
+    };
     if (picked.length === 1) {
-        const p = picked[0];
-        return `Prochain passage : <strong>${escapeHtml(p.route_name)} à ${escapeHtml(p.time_hm)}</strong>`;
+        return `Prochain passage : ${fmtTheoItem(picked[0], true)}`;
     }
-    const parts = picked.map(p => `${escapeHtml(p.route_name)} <strong>${escapeHtml(p.time_hm)}</strong>`);
+    const parts = picked.map(p => fmtTheoItem(p, false));
     return `Prochains passages : ${parts.join(' · ')}`;
 }
 
 function getNextTheoreticalForStop(stopId) {
     if (!stopId) return [];
-    if (_NEXT_THEO_MEM.has(stopId)) return _NEXT_THEO_MEM.get(stopId) || [];
+    if (_NEXT_THEO_MEM.has(stopId)) {
+        const memArr = _NEXT_THEO_MEM.get(stopId);
+        if (Array.isArray(memArr) && memArr.length) return memArr;
+    }
     const store = _readJsonStorage(_NEXT_THEO_CACHE_KEY, {});
-    const arr = Array.isArray(store[stopId]) ? store[stopId] : [];
-    _NEXT_THEO_MEM.set(stopId, arr);
-    return arr;
+    if (Array.isArray(store[stopId])) {
+        _NEXT_THEO_MEM.set(stopId, store[stopId]);
+        return store[stopId];
+    }
+    const targetLower = String(stopId).toLowerCase();
+    const targetNum = (String(stopId).match(/(\d+)$/) || [])[1] || '';
+    let numFallback = null;
+    for (const [k, v] of Object.entries(store || {})) {
+        if (!Array.isArray(v) || !v.length) continue;
+        const kl = String(k).toLowerCase();
+        if (kl === targetLower) {
+            _NEXT_THEO_MEM.set(stopId, v);
+            return v;
+        }
+        if (!numFallback && targetNum && kl.endsWith('_' + targetNum)) {
+            numFallback = v;
+        }
+    }
+    if (numFallback) {
+        _NEXT_THEO_MEM.set(stopId, numFallback);
+        return numFallback;
+    }
+    for (const [k, v] of _NEXT_THEO_MEM.entries()) {
+        if (Array.isArray(v) && v.length && String(k).toLowerCase() === targetLower) {
+            return v;
+        }
+    }
+    return [];
+}
+
+
+function _normTheoDirKey(raw) {
+    return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/^(direction|dir|vers|terminus)\s*[:\-–—]?\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+
+function _resolveRouteFilterDirKeys(routeName, mode, livePool, theoList) {
+    const rn = String(routeName || '').trim().toUpperCase();
+    if (!mode || mode === 'all') return null;
+
+    const mStr = String(mode).trim();
+    const mNorm = _normTheoDirKey(mStr);
+    const dirKeyToNorms = new Map();
+    const allNorms = [];
+
+    const addPair = (dk, rawDir) => {
+        const norm = _normTheoDirKey(rawDir);
+        if (!norm) return;
+        if (!allNorms.includes(norm)) allNorms.push(norm);
+        if (dk !== undefined && dk !== null && String(dk).trim() !== '') {
+            const k = String(dk).trim();
+            if (!dirKeyToNorms.has(k)) dirKeyToNorms.set(k, new Set());
+            dirKeyToNorms.get(k).add(norm);
+        }
+    };
+
+    try {
+        if (typeof document !== 'undefined' && document.querySelectorAll) {
+            document.querySelectorAll('[data-route][data-dir]').forEach(el => {
+                const r = String(el.dataset.route || el.getAttribute('data-route') || '').trim().toUpperCase();
+                if (r !== rn) return;
+                const dk = el.dataset.dirKey || el.getAttribute('data-dir-key') || '';
+                addPair(dk, el.dataset.dir || el.getAttribute('data-dir') || '');
+            });
+        }
+    } catch (_) {}
+
+    (Array.isArray(livePool) ? livePool : []).forEach(s => {
+        if (!s || typeof s !== 'object') return;
+        const r = String(s.route_name || s.route_short_name || '').trim().toUpperCase();
+        if (r !== rn) return;
+        addPair(s.direction_id, s.last_stop_name || s.direction || s.headsign || s.dir || '');
+    });
+
+    (Array.isArray(theoList) ? theoList : []).forEach(it => {
+        if (!it || typeof it !== 'object') return;
+        const r = String(it.route_name || it.route_short_name || '').trim().toUpperCase();
+        if (r !== rn) return;
+        addPair(it.direction_id, it.dir || it.direction || it.headsign || it.last_stop_name || '');
+    });
+
+    const resolved = new Set();
+    if (dirKeyToNorms.has(mStr)) {
+        dirKeyToNorms.get(mStr).forEach(v => resolved.add(v));
+    }
+    if (mNorm) {
+        resolved.add(mNorm);
+    }
+    if (!resolved.size && /^\d+$/.test(mStr) && allNorms.length) {
+        const idx = parseInt(mStr, 10);
+        if (idx >= 0 && idx < allNorms.length) resolved.add(allNorms[idx]);
+    }
+    return resolved;
 }
 
 function renderMissingLinesNextPassageHtml(stopId, visibleSchedules) {
     const sid = stopId || (typeof currentFilteredStopId !== 'undefined' && currentFilteredStopId) || (document.body && document.body.dataset ? document.body.dataset.stopId : '');
+    const boardMissingRaw = _BOARD_MISSING_THEO_MEM.get(sid);
+    if (Array.isArray(boardMissingRaw)) {
+        const activeLines = (typeof selectedRouteFilters !== 'undefined' && selectedRouteFilters && selectedRouteFilters.size > 0)
+            ? new Set(Array.from(selectedRouteFilters.keys()).map(k => String(k || '').trim().toUpperCase()))
+            : null;
+        const boardMissing = activeLines
+            ? boardMissingRaw.filter(m => activeLines.has(String((m && (m.route_name || m.r)) || '').trim().toUpperCase()))
+            : boardMissingRaw;
+        if (!boardMissing.length) return '';
+        const rowsHtml = boardMissing.map(m => {
+            const bg = (m.route_color || 'e36c0a').replace(/[^0-9a-fA-F]/g, '') || 'e36c0a';
+            const fg = (m.route_text_color || 'ffffff').replace(/[^0-9a-fA-F]/g, '') || 'ffffff';
+            const delayedCls = m && m.delayed ? ' is-delayed' : '';
+            const dirTxt = String((m && (m.dir || m.direction || m.headsign || m.last_stop_name)) || '').trim();
+            const dirHtml = dirTxt ? ` <span class="next-theo-dir">- ${escapeHtml(dirTxt)}</span>` : '';
+            return `<tr><td class="next-theo-cell-badge"><span class="badge next-theo-badge" style="background-color:#${bg};color:#${fg};">${escapeHtml(m.route_name)}</span></td><td class="next-theo-cell-time${delayedCls}">${escapeHtml(m.time_hm)}${dirHtml}</td></tr>`;
+        }).join('');
+        return `<div class="next-theo-lines-box" aria-label="Prochains passages théoriques"><table class="next-theo-table" role="presentation"><tbody>${rowsHtml}</tbody></table></div>`;
+    }
     const theoList = getNextTheoreticalForStop(sid);
     if (!theoList.length) return '';
 
-    const presentLines = new Set(
-        (Array.isArray(visibleSchedules) ? visibleSchedules : [])
-            .map(s => String(typeof s === 'string' ? s : ((s && s.route_name) || '')).trim().toUpperCase())
-            .filter(Boolean)
-    );
+    const livePool = [];
+    if (Array.isArray(visibleSchedules)) livePool.push(...visibleSchedules);
+    for (const gName of ['schedules', 'allSchedules', 'currentSchedules', 'lastSchedules', 'stopSchedules']) {
+        try {
+            const gVal = (typeof window !== 'undefined' && window[gName]) ?? (typeof globalThis !== 'undefined' && globalThis[gName]);
+            if (Array.isArray(gVal)) livePool.push(...gVal);
+        } catch (_) {}
+    }
 
-    const activeFilters = (typeof selectedRouteFilters !== 'undefined' && selectedRouteFilters && selectedRouteFilters.size > 0)
-        ? new Set(Array.from(selectedRouteFilters.keys()).map(k => String(k || '').trim().toUpperCase()))
+    const presentDirsByLine = new Map();
+    livePool.forEach(s => {
+        const rn = typeof s === 'string'
+            ? s.trim().toUpperCase()
+            : String((s && (s.route_name || s.route_short_name)) || '').trim().toUpperCase();
+        if (!rn) return;
+        if (!presentDirsByLine.has(rn)) presentDirsByLine.set(rn, new Set());
+        const rawDir = typeof s === 'string'
+            ? ''
+            : (s && (s.last_stop_name || s.direction || s.headsign || s.dir || s.destination));
+        const dKey = _normTheoDirKey(rawDir);
+        if (dKey) presentDirsByLine.get(rn).add(dKey);
+    });
+
+    const hasMapFilters = (typeof selectedRouteFilters !== 'undefined' && selectedRouteFilters && selectedRouteFilters.size > 0);
+    const pillFilters = (!hasMapFilters && typeof _getActivePillLineDirFilters === 'function')
+        ? _getActivePillLineDirFilters()
         : null;
 
+    const mapFilterDirsByLine = new Map();
+    if (hasMapFilters) {
+        selectedRouteFilters.forEach((mode, routeKey) => {
+            const rn = String(routeKey || '').trim().toUpperCase();
+            if (!rn) return;
+            mapFilterDirsByLine.set(rn, _resolveRouteFilterDirKeys(rn, mode, livePool, theoList));
+        });
+    }
+
+    const seenTheoKeys = new Set();
     const missing = theoList.filter(item => {
-        const rn = String((item && item.route_name) || '').trim().toUpperCase();
-        if (!rn || !item.time_hm || presentLines.has(rn)) return false;
-        if (activeFilters && !activeFilters.has(rn)) return false;
+        const rn = String((item && (item.route_name || item.route_short_name)) || '').trim().toUpperCase();
+        if (!rn || !item.time_hm) return false;
+        const itemDirKey = _normTheoDirKey(item && (item.dir || item.direction || item.headsign || item.last_stop_name || item.destination));
+
+        if (hasMapFilters) {
+            if (!mapFilterDirsByLine.has(rn)) return false;
+            const allowedDirs = mapFilterDirsByLine.get(rn);
+            if (allowedDirs && allowedDirs.size > 0) {
+                if (!itemDirKey || !allowedDirs.has(itemDirKey)) return false;
+            }
+        } else if (pillFilters) {
+            if (!pillFilters.linesOnly.has(rn)) return false;
+            const reqDirs = pillFilters.byLineDirs.get(rn);
+            if (reqDirs && reqDirs.size > 0) {
+                if (!itemDirKey || !reqDirs.has(itemDirKey)) return false;
+            }
+        }
+
+        // 1. Vérifie la présence de la ligne dans le planning visible
+        const dirsForLine = presentDirsByLine.get(rn);
+        if (!dirsForLine) return true;
+
+        // 2. Vérifie aussi la direction : si connue côté fallback, on ne masque que si ce sens est déjà présent
+        if (dirsForLine.size === 0) return false;
+        if (!itemDirKey) return false;
+        if (dirsForLine.has(itemDirKey)) return false;
+
+        // Évite de doubler un même sens théorique si un sens est déjà visible et l'autre absent
+        const dedupKey = `${rn}|${itemDirKey}|${item.next_day ? 1 : 0}|${item.time_hm}`;
+        if (seenTheoKeys.has(dedupKey)) return false;
+        seenTheoKeys.add(dedupKey);
         return true;
     }).slice().sort((a, b) => {
         if (!!a.next_day !== !!b.next_day) return a.next_day ? 1 : -1;
@@ -1297,18 +1613,17 @@ function renderMissingLinesNextPassageHtml(stopId, visibleSchedules) {
         const bg = (m.route_color || 'e36c0a').replace(/[^0-9a-fA-F]/g, '') || 'e36c0a';
         const fg = (m.route_text_color || 'ffffff').replace(/[^0-9a-fA-F]/g, '') || 'ffffff';
         const delayedCls = m && m.delayed ? ' is-delayed' : '';
+        const dirTxt = String((m && (m.dir || m.direction || m.headsign || m.last_stop_name)) || '').trim();
+        const dirHtml = dirTxt ? ` <span class="next-theo-dir">- ${escapeHtml(dirTxt)}</span>` : '';
         return `<td class="next-theo-cell-badge">
                 <span class="badge next-theo-badge" style="background-color:#${bg};color:#${fg};">${escapeHtml(m.route_name)}</span>
             </td>
-            <td class="next-theo-cell-time${delayedCls}">${escapeHtml(m.time_hm)}</td>`;
+            <td class="next-theo-cell-time${delayedCls}">${escapeHtml(m.time_hm)}${dirHtml}</td>`;
     };
 
     let rowsHtml = '';
-    const half = Math.ceil(missing.length / 2);
-    for (let r = 0; r < half; r++) {
-        const leftItem = missing[r];
-        const rightItem = (r + half < missing.length) ? missing[r + half] : null;
-        rowsHtml += `<tr>${renderPairCells(leftItem)}${renderPairCells(rightItem)}</tr>`;
+    for (let r = 0; r < missing.length; r++) {
+        rowsHtml += `<tr>${renderPairCells(missing[r])}</tr>`;
     }
 
     return `<div class="next-theo-lines-box" aria-label="Prochains passages théoriques">
@@ -1570,10 +1885,11 @@ function smartSyncDepartureCards(listEl, schedules, isBoard = false) {
             }
         });
 
-        applyRouteFilter();
+        applyRouteFilter({ skipReveal: true });
     });
     return true;
 }
+
 
 function updateAllServerFooters() {
     const label = formatServerUpdatedLabel();
@@ -1614,7 +1930,10 @@ let currentStopRouteNames = new Set();
 
 function updateURLParam(key, value) {
     const url = new URL(window.location);
-    if (value) url.searchParams.set(key, value);
+    const cur = url.searchParams.get(key);
+    const next = value ? String(value) : null;
+    if (cur === next) return;
+    if (next) url.searchParams.set(key, next);
     else url.searchParams.delete(key);
     window.history.replaceState({}, '', url);
 }
@@ -1797,16 +2116,36 @@ function renderAlerts(alertsToRender) {
     if (!alertsDiv) return;
     const crowdFiltered = getFilteredCrowdAlertsForTraffic();
     const filterKey = Array.from(selectedAlertFilters).sort().join(',');
-    const alertsSig = JSON.stringify({
-        f: filterKey,
+    const contentSig = JSON.stringify({
         m: traficSelectedMode,
         t: (alertsToRender || []).map(a => [a._idx, a.route_name, a.header, a.description]),
         c: crowdFiltered.map(a => [a.id, a.confirmations, Math.floor((a.age_sec || 0) / 60), a.distance_km ?? null])
     });
+    const alertsSig = `${filterKey}::${contentSig}`;
     if (lastRenderedHashes.alerts === alertsSig && alertsDiv.children.length > 0) return;
+    if (lastRenderedHashes.alertsContentSig === contentSig && alertsDiv.querySelector('.trafic-tousteo-list')) {
+        const activeSet = new Set((alertsToRender || []).map((a, i) => String(a._idx !== undefined ? a._idx : i)));
+        const existingList = alertsDiv.querySelector('.trafic-tousteo-list');
+        const detailsEls = Array.from(existingList.querySelectorAll('details[data-alert-idx]'));
+        if (detailsEls.length > 0 && activeSet.size > 0) {
+            existingList.setAttribute('data-filter-anim', 'off');
+            detailsEls.forEach(el => {
+                const idx = String(el.getAttribute('data-alert-idx'));
+                el.style.display = activeSet.has(idx) ? '' : 'none';
+            });
+            lastRenderedHashes.alerts = alertsSig;
+            lastRenderedHashes.alertsFilterKey = filterKey;
+            clearTimeout(existingList._filterAnimTimer);
+            existingList._filterAnimTimer = setTimeout(() => {
+                if (existingList.isConnected) existingList.removeAttribute('data-filter-anim');
+            }, 200);
+            return;
+        }
+    }
     const prevScroll = alertsDiv.scrollTop;
     const sameFilter = lastRenderedHashes.alertsFilterKey === filterKey;
     lastRenderedHashes.alerts = alertsSig;
+    lastRenderedHashes.alertsContentSig = contentSig;
     lastRenderedHashes.alertsFilterKey = filterKey;
 
     const isFiltering = selectedAlertFilters.size > 0;
@@ -1825,27 +2164,58 @@ function renderAlerts(alertsToRender) {
             </div>`
         : '';
 
-    const tisseoBody = (alertsToRender && alertsToRender.length > 0)
+    const openAlertIdxs = new Set(
+        Array.from(alertsDiv.querySelectorAll('details[open][data-alert-idx]'))
+            .map(el => String(el.getAttribute('data-alert-idx')))
+    );
+    const tousteoBody = (alertsToRender && alertsToRender.length > 0)
         ? alertsToRender.map((alert, i) => {
             const alertIdx = alert._idx !== undefined ? alert._idx : i;
-            return `<details style="--stagger-idx:${i};" data-alert-idx="${alertIdx}"><summary><div><span class="badge" style="background-color:#${alert.route_color};color:#${alert.route_text_color};">${alert.route_name}</span><span>${alert.header}</span></div></summary><div class="details-content" style="font-size:0.9em;">${alert.description}</div></details>`;
+            const openAttr = openAlertIdxs.has(String(alertIdx)) ? ' open' : '';
+            const staggerAttr = sameFilter ? '' : ` style="--stagger-idx:${i};"`;
+            return `<details${openAttr}${staggerAttr} data-alert-idx="${alertIdx}"><summary><div><span class="badge" style="background-color:#${alert.route_color};color:#${alert.route_text_color};">${alert.route_name}</span><span>${alert.header}</span></div></summary><div class="details-content" style="font-size:0.9em;">${alert.description}</div></details>`;
         }).join('')
-        : `<p class="trafic-empty-note">${isFiltering ? "Aucune info Tisséo pour cette sélection." : "Aucune info Tisséo en cours sur le réseau."}</p>`;
+        : `<p class="trafic-empty-note">${isFiltering ? "Aucune info Toustéo pour cette sélection." : "Aucune info Toustéo en cours sur le réseau."}</p>`;
 
-    alertsDiv.innerHTML = `
-        <div class="trafic-split-wrap">
-            ${crowdSectionHtml}
-            <div class="trafic-section-block">
-                <div class="home-section-label trafic-section-label">
-                    <div class="home-section-label-left">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                        <span>Infos Tisséo</span>
+    const existingWrap = alertsDiv.querySelector('.trafic-split-wrap');
+    const existingList = alertsDiv.querySelector('.trafic-tousteo-list');
+    const existingCrowdBlock = alertsDiv.querySelector('.trafic-split-wrap > .trafic-section-block:not(:has(.trafic-tousteo-list))');
+    const nextCrowdHtml = crowdSectionHtml || '';
+
+    if (existingWrap && existingList) {
+        const curCrowdHtml = existingCrowdBlock ? existingCrowdBlock.outerHTML : '';
+        if (curCrowdHtml !== nextCrowdHtml) {
+            if (existingCrowdBlock && nextCrowdHtml) {
+                existingCrowdBlock.outerHTML = nextCrowdHtml;
+            } else if (existingCrowdBlock && !nextCrowdHtml) {
+                existingCrowdBlock.remove();
+            } else if (!existingCrowdBlock && nextCrowdHtml) {
+                existingWrap.insertAdjacentHTML('afterbegin', nextCrowdHtml);
+            }
+        }
+        if (existingList.innerHTML !== tousteoBody) {
+            existingList.setAttribute('data-filter-anim', 'off');
+            existingList.innerHTML = tousteoBody;
+            setTimeout(() => {
+                if (existingList.isConnected) existingList.removeAttribute('data-filter-anim');
+            }, 200);
+        }
+    } else {
+        alertsDiv.innerHTML = `
+            <div class="trafic-split-wrap">
+                ${crowdSectionHtml}
+                <div class="trafic-section-block">
+                    <div class="home-section-label trafic-section-label">
+                        <div class="home-section-label-left">
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                            <span>Infos Toustéo</span>
+                        </div>
                     </div>
+                    <div class="trafic-tousteo-list">${tousteoBody}</div>
                 </div>
-                <div class="trafic-tisseo-list">${tisseoBody}</div>
             </div>
-        </div>
-    `;
+        `;
+    }
     alertsDiv.scrollTop = sameFilter ? prevScroll : 0;
 }
 
@@ -2457,7 +2827,7 @@ async function refreshHomePreviews() {
 // --- GÉOLOCALISATION 100 % LOCALE & MODALES ---
 
 let stopsGeoCatalogCache = null;
-const GEO_CACHE_NAME = 'tisseo-nano-geo-v31';
+const GEO_CACHE_NAME = 'tousteo-nano-geo-v31';
 const NEARBY_RESULTS_LIMIT = 8;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -2857,7 +3227,9 @@ function renderIndexDepartureCards(schedules) {
 
 function renderStopAlertPreviewCard() { return ''; }
 
+let _SELECT_STOP_SEQ = 0;
 window.selectStop = async function(stopId, stopName, preserveFilters = false, stopCommune = '') {
+    const seq = ++_SELECT_STOP_SEQ;
     const isNewStop = currentFilteredStopId !== stopId;
     if (!preserveFilters) {
         selectedRouteFilters.clear();
@@ -2876,7 +3248,15 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
     document.getElementById('stop-search-input').value = '';
     updateSearchInputActions(false);
 
-    showStopViewHeader(stopName, stopCommune);
+    let effCommune = stopCommune;
+    if (!effCommune && typeof getSavedState === 'function') {
+        const saved = getSavedState();
+        const cache = saved && saved.stop_commune_cache;
+        effCommune = (cache && cache[stopId])
+            || (saved && saved.last_stop && saved.last_stop.stop_id === stopId && saved.last_stop.commune)
+            || '';
+    }
+    showStopViewHeader(stopName, effCommune);
 
     const initialLinesParam = serializeRouteFilters();
     updateURLParam('stop_id', stopId);
@@ -2893,10 +3273,19 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
     const container = document.getElementById('stop-schedule-container');
     const hasExistingForStop = !isNewStop && Boolean(container && container.querySelector('.departure-card'));
     const cachedBootSchedules = !hasExistingForStop ? sortSchedulesByRealArrival(getCachedFutureSchedules(stopId)) : [];
+    if (isNewStop && typeof getSavedState === 'function') {
+        const cachedQuais = (getSavedState().stop_quais_cache || {})[stopId];
+        if (Array.isArray(cachedQuais) && cachedQuais.length === 2) {
+            currentStopQuais = cachedQuais;
+        } else {
+            currentStopQuais = [];
+        }
+    }
     if (!hasExistingForStop) {
         if (cachedBootSchedules.length > 0) {
             const bootHref = initialLinesParam ? `/display/${stopId}?lines=${encodeURIComponent(initialLinesParam)}` : `/display/${stopId}`;
-            const bootBar = `<div class="selected-stop-bar">${renderQuaiCycleButtonHtml()}<div class="selected-stop-routes"></div><a href="${bootHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau"></a></div>`;
+            const cachedRoutes = getCachedStopRoutes(stopId);
+            const bootBar = `<div class="selected-stop-bar">${renderQuaiCycleButtonHtml()}<div class="selected-stop-routes">${renderStopBadges(cachedRoutes, true)}</div><a href="${bootHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau">${TOUSTEO_BOARD_ICON_SVG}</a></div>`;
             container.innerHTML = bootBar + renderIndexDepartureCards(cachedBootSchedules) + `<div class="stop-panel-footer">${formatServerUpdatedLabel()}</div>`;
             applyRouteFilter();
         } else {
@@ -2908,21 +3297,38 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
         let schedules = [];
         let stopRoutes = [];
         try {
-            const [res, routesData] = await Promise.all([
-                fetch(`/api/stop_schedules/${stopId}`),
-                fetchStopRoutes(stopId)
-            ]);
-            stopRoutes = routesData;
-            syncStopQuaisFromHeader(res);
-            syncNextTheoreticalFromHeader(res, stopId);
-            const rawCommune = res.headers.get('X-Stop-Commune');
-            if (rawCommune) {
-                const subtitleEl = document.getElementById('selected-stop-subtitle');
-                if (subtitleEl) subtitleEl.textContent = decodeURIComponent(rawCommune);
+            const boardData = await fetchStopBoardData(stopId, 120);
+            if (seq !== _SELECT_STOP_SEQ || currentFilteredStopId !== stopId) return;
+            if (!boardData) return;
+            stopRoutes = Array.isArray(boardData && boardData.routes) && boardData.routes.length
+                ? boardData.routes
+                : (getCachedStopRoutes(stopId).length ? getCachedStopRoutes(stopId) : await fetchStopRoutes(stopId));
+            if (Array.isArray(boardData && boardData.routes) && boardData.routes.length) {
+                saveStopRoutesCache(stopId, boardData.routes);
             }
-            if (res.ok) {
-                const rawSched = await res.json();
-                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(stopId, Array.isArray(rawSched) ? rawSched : []));
+            const communeTxt = (boardData && boardData.commune) || '';
+            if (communeTxt) {
+                const subtitleEl = document.getElementById('selected-stop-subtitle');
+                if (subtitleEl && subtitleEl.textContent !== communeTxt) {
+                    subtitleEl.textContent = communeTxt;
+                }
+                if (typeof getSavedState === 'function' && typeof updateSavedState === 'function') {
+                    const saved = getSavedState();
+                    const cache = { ...(saved.stop_commune_cache || {}) };
+                    const patch = {};
+                    if (cache[stopId] !== communeTxt) {
+                        cache[stopId] = communeTxt;
+                        patch.stop_commune_cache = cache;
+                    }
+                    if (saved.last_stop && saved.last_stop.stop_id === stopId && saved.last_stop.commune !== communeTxt) {
+                        patch.last_stop = { ...saved.last_stop, commune: communeTxt };
+                    }
+                    if (Object.keys(patch).length) updateSavedState(patch);
+                }
+            }
+            if (boardData && boardData.ok) {
+                const rawSched = Array.isArray(boardData.schedules) ? boardData.schedules : [];
+                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(stopId, rawSched));
             } else {
                 schedules = sortSchedulesByRealArrival(getCachedFutureSchedules(stopId));
             }
@@ -2938,7 +3344,7 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
                 .filter(name => name && name !== 'Global')
         );
         if (isNewStop) {
-            selectedAlertFilters = new Set(['Global', ...currentStopRouteNames]);
+            selectedAlertFilters = new Set(currentStopRouteNames);
             renderAlertFilterBadges();
             window.filterAlerts();
         }
@@ -2953,27 +3359,7 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
                 <div class="selected-stop-routes">
                     ${renderStopBadges(stopRoutes, true)}
                 </div>
-                <a href="${displayHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau">
-                    <svg class="tisseo-board-svg" viewBox="0 0 32 24" width="32" height="24" aria-hidden="true">
-                        <rect x="1.5" y="1.5" width="29" height="21" fill="#f7c815" stroke="#1b264f" stroke-width="1.3"></rect>
-                        <line x1="3.8" y1="6.8" x2="14.2" y2="6.8" stroke="#1b264f" stroke-width="1.75" stroke-linecap="square"></line>
-                        <path d="M23.0 1.5 A4.2 4.2 0 1 0 30.2 6.8" fill="none" stroke="#1b264f" stroke-width="1.0" stroke-linecap="square"></path>
-                        <text x="26.4" y="5.5" transform="translate(26.4, 5.5) scale(0.85, 1.25) translate(-26.4, -5.5)" text-anchor="middle" font-size="2.7" font-weight="800" font-family="system-ui, -apple-system, sans-serif" fill="#1b264f">BUS</text>
-                        <rect x="3.2" y="11.6" width="25.6" height="7.8" fill="#14131c"></rect>
-                        <g opacity="0.62">
-                            <line x1="5.2" y1="13.6" x2="7.4" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="9.2" y1="13.6" x2="19.2" y2="13.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="23.8" y1="13.6" x2="26.8" y2="13.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="5.2" y1="15.6" x2="7.4" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="9.2" y1="15.6" x2="17.6" y2="15.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="24.4" y1="15.6" x2="26.8" y2="15.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="5.2" y1="17.6" x2="7.4" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="9.2" y1="17.6" x2="16.2" y2="17.6" stroke="#eab308" stroke-width="1.5" stroke-linecap="square"></line>
-                            <line x1="23.2" y1="17.6" x2="26.8" y2="17.6" stroke="#d97706" stroke-width="1.5" stroke-linecap="square"></line>
-                        </g>
-                        
-                    </svg>
-                </a>
+<a href="${displayHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau">${TOUSTEO_BOARD_ICON_SVG}</a>
             </div>
         `;
 
@@ -2994,17 +3380,48 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
             return;
         }
 
-        container.innerHTML = stopHeaderHtml + renderIndexDepartureCards(schedules) + footerHtml;
+        const existingList = container.querySelector('.departures-cards-list');
+        const existingBar = container.querySelector('.selected-stop-bar');
+        if (existingBar && existingList && schedules.length > 0) {
+            const routesBox = existingBar.querySelector('.selected-stop-routes');
+            const nextRoutesHtml = renderStopBadges(stopRoutes, true);
+            if (routesBox && nextRoutesHtml && routesBox.innerHTML !== nextRoutesHtml) {
+                const prevFilterAnim = routesBox.getAttribute('data-filter-anim');
+                routesBox.setAttribute('data-filter-anim', 'off');
+                routesBox.innerHTML = nextRoutesHtml;
+                if (prevFilterAnim !== null) routesBox.setAttribute('data-filter-anim', prevFilterAnim);
+                else routesBox.removeAttribute('data-filter-anim');
+            }
+            const dispLink = existingBar.querySelector('a.btn-display-icon');
+            if (dispLink) {
+                if (!dispLink.querySelector('.tousteo-board-svg') && typeof TOUSTEO_BOARD_ICON_SVG !== 'undefined') {
+                    dispLink.innerHTML = TOUSTEO_BOARD_ICON_SVG;
+                }
+                if (dispLink.getAttribute('href') !== displayHref) {
+                    dispLink.setAttribute('href', displayHref);
+                }
+            }
+            const existingFooter = container.querySelector('.stop-panel-footer');
+            if (existingFooter) existingFooter.outerHTML = footerHtml;
+            else container.insertAdjacentHTML('beforeend', footerHtml);
+            const synced = smartSyncDepartureCards(existingList, schedules, false);
+            if (!synced) {
+                existingList.outerHTML = renderIndexDepartureCards(schedules);
+            }
+            lastRenderedHashes.indexSchedules = `${stopId}::${serializeRouteFilters() || ''}|${getCurrentActiveQuaiParam() || 'all'}::${computeSchedulesListSignature(schedules)}`;
+        } else {
+            container.innerHTML = stopHeaderHtml + renderIndexDepartureCards(schedules) + footerHtml;
+        }
         prefetchVehicleTimelinesFromSchedules(schedules, 10);
         updateQuaiButtonsUI();
-        applyRouteFilter();
+        applyRouteFilter({ skipReveal: true });
         recordRecentStopConfig(stopId, stopName, serializeRouteFilters() || null, getCurrentActiveQuaiParam());
     } catch (e) {
         container.innerHTML = '<p style="color: #ff8fa3; text-align: center;">Erreur de chargement des horaires.</p>';
     }
 };
 
-async function refreshActiveIndexSchedules() {
+async function refreshActiveIndexSchedules(opts = {}) {
     if (!currentFilteredStopId) {
         refreshHomePreviews();
         return;
@@ -3012,17 +3429,15 @@ async function refreshActiveIndexSchedules() {
     try {
         let schedules = [];
         try {
-            const res = await fetch(`/api/stop_schedules/${currentFilteredStopId}`);
-            syncServerUpdatedAt(res);
-            syncStopQuaisFromHeader(res);
-            syncNextTheoreticalFromHeader(res, currentFilteredStopId);
-            if (res.ok) {
-                const rawSched = await res.json();
-                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(currentFilteredStopId, Array.isArray(rawSched) ? rawSched : []));
+            const boardData = await fetchStopBoardData(currentFilteredStopId, 120);
+            if (boardData && boardData.ok) {
+                const rawSched = Array.isArray(boardData.schedules) ? boardData.schedules : [];
+                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(currentFilteredStopId, rawSched));
             } else {
                 schedules = sortSchedulesByRealArrival(getCachedFutureSchedules(currentFilteredStopId));
             }
-        } catch (_) {
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
             schedules = sortSchedulesByRealArrival(getCachedFutureSchedules(currentFilteredStopId));
         }
         syncRouteDirections(null, schedules);
@@ -3030,7 +3445,8 @@ async function refreshActiveIndexSchedules() {
         const listEl = document.querySelector('#stop-schedule-container .departures-cards-list');
         if (!listEl || schedules.length === 0) return;
 
-        const sig = `${currentFilteredStopId}::${computeSchedulesListSignature(schedules)}`;
+        const filterKey = (typeof serializeRouteFilters === 'function' ? (serializeRouteFilters() || '') : '') + '|' + (typeof getCurrentActiveQuaiParam === 'function' ? (getCurrentActiveQuaiParam() || 'all') : 'all');
+        const sig = `${currentFilteredStopId}::${filterKey}::${computeSchedulesListSignature(schedules)}`;
         if (lastRenderedHashes.indexSchedules === sig) {
             syncTheoreticalFooterInContainer(listEl, currentFilteredStopId);
             updateAllServerFooters();
@@ -3123,8 +3539,8 @@ function updateHomeUtilityBarVisibility() {
 
 window.shareAppNative = async function() {
     const shareData = {
-        title: 'Tisséo Nano — Horaires en Temps Réel',
-        text: 'Consulte les horaires et l’info-trafic Tisséo en temps réel.',
+        title: 'Toustéo — Horaires en Temps Réel',
+        text: 'Consulte les horaires et l’info-trafic Toustéo en temps réel.',
         url: window.location.origin + '/'
     };
     if (navigator.share) {
@@ -3190,7 +3606,7 @@ window.submitGotifyFeedback = async function(event) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
-            if (typeof window.__tisseoNotifyFeedbackSent === 'function') window.__tisseoNotifyFeedbackSent();
+            if (typeof window.__tousteoNotifyFeedbackSent === 'function') window.__tousteoNotifyFeedbackSent();
             if (msgEl) msgEl.value = '';
             if (contactEl) contactEl.value = '';
             if (statusEl) {
@@ -3301,12 +3717,15 @@ function _syncOnWindowFocus() {
         fetchSchedulesDisplay();
     }
     if (typeof currentTripId !== 'undefined' && currentTripId && typeof renderTimelineData === 'function') {
-        renderTimelineData();
+        const _tlModal = document.getElementById('timeline-modal');
+        if (_tlModal && _tlModal.style.display === 'block' && !_tlModal.classList.contains('is-closing')) {
+            renderTimelineData();
+        }
     }
 }
 
-if (!window.__tisseoVisibilitySyncInstalled) {
-    window.__tisseoVisibilitySyncInstalled = true;
+if (!window.__tousteoVisibilitySyncInstalled) {
+    window.__tousteoVisibilitySyncInstalled = true;
     document.addEventListener('visibilitychange', _syncOnWindowFocus);
     window.addEventListener('focus', _syncOnWindowFocus);
 }
@@ -3340,13 +3759,10 @@ async function fetchSchedulesDisplay() {
     try {
         let schedules = [];
         try {
-            const res = await fetch(`/api/stop_schedules/${stopId}`);
-            syncServerUpdatedAt(res);
-            syncStopQuaisFromHeader(res);
-            syncNextTheoreticalFromHeader(res, stopId);
-            if (res.ok) {
-                const rawSched = await res.json();
-                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(stopId, Array.isArray(rawSched) ? rawSched : []));
+            const boardData = await fetchStopBoardData(stopId, 120);
+            if (boardData && boardData.ok) {
+                const rawSched = Array.isArray(boardData.schedules) ? boardData.schedules : [];
+                schedules = sortSchedulesByRealArrival(mergeAndSaveFutureSchedules(stopId, rawSched));
             } else {
                 schedules = sortSchedulesByRealArrival(getCachedFutureSchedules(stopId));
             }
@@ -3402,7 +3818,7 @@ async function fetchDisplayAlerts() {
         allAlerts = await res.json();
         allAlerts.forEach((a, idx) => { a._idx = idx; });
         if (!displayAlertsInitialized && currentStopRouteNames.size > 0) {
-            selectedAlertFilters = new Set(['Global', ...currentStopRouteNames]);
+            selectedAlertFilters = new Set(currentStopRouteNames);
             displayAlertsInitialized = true;
         }
         renderAlertFilterBadges();
@@ -3490,33 +3906,33 @@ let busIsCentered = true;
 const BUS_SVG_TOPDOWN = `
 <svg viewBox="0 0 56 136" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
-        <filter id="tisseo-bus-shadow" x="-30%" y="-15%" width="160%" height="135%">
+        <filter id="tousteo-bus-shadow" x="-30%" y="-15%" width="160%" height="135%">
             <feDropShadow dx="0" dy="4" stdDeviation="3.2" flood-color="#09071a" flood-opacity="0.65"/>
         </filter>
-        <linearGradient id="tisseo-roof-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <linearGradient id="tousteo-roof-grad" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#dcdbe6"/>
             <stop offset="14%" stop-color="#ffffff"/>
             <stop offset="86%" stop-color="#ffffff"/>
             <stop offset="100%" stop-color="#d5d4e0"/>
         </linearGradient>
-        <linearGradient id="tisseo-gnv-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <linearGradient id="tousteo-gnv-grad" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#e3e2ec"/>
             <stop offset="25%" stop-color="#ffffff"/>
             <stop offset="75%" stop-color="#ffffff"/>
             <stop offset="100%" stop-color="#d4d3df"/>
         </linearGradient>
-        <linearGradient id="tisseo-windshield-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <linearGradient id="tousteo-windshield-grad" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stop-color="#353b4a"/>
             <stop offset="45%" stop-color="#191d26"/>
             <stop offset="100%" stop-color="#0f1218"/>
         </linearGradient>
     </defs>
 
-    <g filter="url(#tisseo-bus-shadow)">
+    <g filter="url(#tousteo-bus-shadow)">
         <path d="M 6 112 L 1.5 114.5 L 1.5 118.5 L 6 117 Z" fill="#1c202b" stroke="#474d5e" stroke-width="0.5"/>
         <path d="M 50 112 L 54.5 114.5 L 54.5 118.5 L 50 117 Z" fill="#1c202b" stroke="#474d5e" stroke-width="0.5"/>
         <rect x="5" y="3" width="46" height="128" rx="6.5" fill="#1b3275"/>
-        <rect x="6.5" y="4.5" width="43" height="124" rx="5.5" fill="url(#tisseo-roof-grad)"/>
+        <rect x="6.5" y="4.5" width="43" height="124" rx="5.5" fill="url(#tousteo-roof-grad)"/>
 
         <path d="M 6.5,24 C 9.5,32 9,44 6.5,52 L 6.5,64 C 10,54 10,38 6.5,24 Z" fill="#f1b412"/>
         <path d="M 49.5,26 C 46.5,34 47,46 49.5,54 L 49.5,66 C 46,56 46,40 49.5,26 Z" fill="#f1b412"/>
@@ -3538,7 +3954,7 @@ const BUS_SVG_TOPDOWN = `
         <rect x="20" y="22" width="16" height="10" rx="2" fill="#d5d4e0" stroke="#b5b4c2" stroke-width="0.6"/>
         <rect x="22" y="24" width="12" height="6" rx="1.2" fill="#3a3f4d"/>
 
-        <rect x="11" y="36" width="34" height="51" rx="4" fill="url(#tisseo-gnv-grad)" stroke="#c7c6d4" stroke-width="0.8"/>
+        <rect x="11" y="36" width="34" height="51" rx="4" fill="url(#tousteo-gnv-grad)" stroke="#c7c6d4" stroke-width="0.8"/>
         <line x1="28" y1="37" x2="28" y2="86" stroke="#d5d4e0" stroke-width="0.8"/>
         <rect x="13" y="39" width="2.4" height="45" rx="1" fill="#1b3275"/>
         <rect x="40.6" y="39" width="2.4" height="45" rx="1" fill="#1b3275"/>
@@ -3553,7 +3969,7 @@ const BUS_SVG_TOPDOWN = `
         <path d="M 8 106 Q 28 108.5 48 106 L 49 114 Q 28 116.5 7 114 Z" fill="#ffffff" stroke="#d0cfdc" stroke-width="0.7"/>
         <path d="M 11 108.5 Q 28 110.5 45 108.5" stroke="#1b3275" stroke-width="0.9" fill="none"/>
 
-        <path d="M 7.5 114 Q 28 116.5 48.5 114 L 46.5 124.5 Q 28 126.5 9.5 124.5 Z" fill="url(#tisseo-windshield-grad)"/>
+        <path d="M 7.5 114 Q 28 116.5 48.5 114 L 46.5 124.5 Q 28 126.5 9.5 124.5 Z" fill="url(#tousteo-windshield-grad)"/>
         <path d="M 12 116 L 23 116.8 L 19 123.5 L 10.5 123 Z" fill="#ffffff" opacity="0.12"/>
         <line x1="16" y1="124" x2="26" y2="122" stroke="#111" stroke-width="0.9" stroke-linecap="round"/>
         <line x1="40" y1="124" x2="30" y2="122" stroke="#111" stroke-width="0.9" stroke-linecap="round"/>
@@ -3591,7 +4007,7 @@ const TRAM_SVG_TOPDOWN = `
             <rect x="0" y="0" width="56" height="136" fill="url(#tram-fade-grad)"/>
         </mask>
     </defs>
-    <g mask="url(#tram-tail-fade)" filter="url(#tisseo-bus-shadow)">
+    <g mask="url(#tram-tail-fade)" filter="url(#tousteo-bus-shadow)">
         <!-- Début du 2e wagon (fondu vers le haut) -->
         <rect x="8.5" y="2" width="39" height="34" rx="4" fill="url(#tram-body-grad)"/>
         <rect x="13" y="4" width="30" height="28" rx="3" fill="#90a8c0" stroke="#758ea8" stroke-width="0.7"/>
@@ -3642,7 +4058,7 @@ const TRAM_SVG_TOPDOWN = `
 
 const METRO_SVG_TOPDOWN = `
 <svg viewBox="0 0 56 136" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <g filter="url(#tisseo-bus-shadow)">
+    <g filter="url(#tousteo-bus-shadow)">
         <rect x="6" y="4" width="44" height="128" rx="8" fill="#e63967"/>
         <rect x="8" y="6" width="40" height="124" rx="6.5" fill="#ffffff"/>
         <rect x="8" y="6" width="40" height="14" rx="5" fill="#191d26"/>
@@ -3658,13 +4074,52 @@ const METRO_SVG_TOPDOWN = `
 </svg>
 `;
 
+const TELEO_SVG_TOPDOWN = `
+<svg viewBox="0 0 84 84" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+        <filter id="teleo-cabin-shadow" x="-25%" y="-25%" width="150%" height="150%">
+            <feDropShadow dx="0" dy="3" stdDeviation="3.2" flood-color="#070518" flood-opacity="0.65"/>
+        </filter>
+        <linearGradient id="teleo-shell-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#b8cbe0"/>
+            <stop offset="50%" stop-color="#8fa8c6"/>
+            <stop offset="100%" stop-color="#6f89ab"/>
+        </linearGradient>
+        <linearGradient id="teleo-roof-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#f7f9fc"/>
+            <stop offset="100%" stop-color="#dce4ef"/>
+        </linearGradient>
+        <linearGradient id="teleo-glass-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#3c495e"/>
+            <stop offset="100%" stop-color="#1d2433"/>
+        </linearGradient>
+    </defs>
+
+    <g filter="url(#teleo-cabin-shadow)">
+        <rect x="33" y="13" width="18" height="5" rx="2.5" fill="#7f98b8"/>
+        <rect x="33" y="66" width="18" height="5" rx="2.5" fill="#7f98b8"/>
+        <rect x="17" y="17" width="50" height="50" rx="14" fill="url(#teleo-shell-grad)" stroke="#c8d8ea" stroke-width="1.2"/>
+        <rect x="19.5" y="29" width="5.5" height="26" rx="2.5" fill="url(#teleo-glass-grad)"/>
+        <rect x="59" y="29" width="5.5" height="26" rx="2.5" fill="url(#teleo-glass-grad)"/>
+        <path d="M 25 20.5 L 59 20.5 Q 61.5 20.5 61.5 23 L 61.5 27.5 L 22.5 27.5 L 22.5 23 Q 22.5 20.5 25 20.5 Z" fill="url(#teleo-glass-grad)"/>
+        <path d="M 29 22.2 L 47 22.2 L 41 26.2 L 26 26.2 Z" fill="#ffffff" opacity="0.16"/>
+        <path d="M 22.5 56.5 L 61.5 56.5 L 61.5 61 Q 61.5 63.5 59 63.5 L 25 63.5 Q 22.5 63.5 22.5 61 Z" fill="url(#teleo-glass-grad)"/>
+        <path d="M 34 58 L 57 58 L 53 62 L 30 62 Z" fill="#ffffff" opacity="0.16"/>
+        <rect x="24" y="29.5" width="36" height="25" rx="6.5" fill="url(#teleo-roof-grad)"/>
+        <path d="M 31 29.5 L 53 29.5 L 55 32.5 L 29 32.5 Z" fill="#e63967"/>
+        <path d="M 29 51.5 L 55 51.5 L 53 54.5 L 31 54.5 Z" fill="#e63967"/>
+        <path d="M 28 33 L 52 33 L 36 51 L 26 51 Z" fill="#ffffff" opacity="0.45"/>
+    </g>
+</svg>
+`;
+
 function getVehicleMeta(routeName) {
     const r = String(routeName || '').trim().toUpperCase();
     if (r === 'TELEO' || r.includes('TELEO')) {
-        return { kind: 'cable_car', label: 'téléphérique', prefix: `Téléphérique ${routeName}`, svg: TRAM_SVG_TOPDOWN };
+        return { kind: 'cable_car', label: 'téléphérique', prefix: `Téléphérique ${routeName}`, svg: TELEO_SVG_TOPDOWN };
     }
     if (/^T\d+$/.test(r)) {
-        return { kind: 'tram', label: 'tram', prefix: `Tram ${routeName}`, svg: TRAM_SVG_TOPDOWN };
+        return { kind: 'tram', label: 'tram', prefix: `Tram ${routeName}`, svg: TELEO_SVG_TOPDOWN };
     }
     if (/^[A-C]$/.test(r)) {
         return { kind: 'metro', label: 'métro', prefix: `Métro ${routeName}`, svg: METRO_SVG_TOPDOWN };
@@ -3743,7 +4198,7 @@ window.openTimeline = async function(tripId, route, color, text, dest) {
 
     const badgeWrap = document.getElementById('timeline-line-badge-wrap');
     if (badgeWrap) {
-        badgeWrap.innerHTML = `<span class="badge timeline-route-badge" style="background-color: #${color}; color: #${text};">${route}</span>`;
+        badgeWrap.innerHTML = `<span class="badge timeline-route-badge" style="background-color: #${color}; color: #${text};">${escapeHtml(route)}</span>`;
     }
     const vMeta = getVehicleMeta(route);
     currentTimelineVehicleKind = vMeta.kind;
@@ -3752,7 +4207,7 @@ window.openTimeline = async function(tripId, route, color, text, dest) {
     if (subEl) subEl.textContent = `Localisation du ${vMeta.label} en cours…`;
 
     const busBox = document.getElementById('timeline-bus');
-    if (busBox) busBox.innerHTML = `<div class="bus-halo"></div>${vMeta.svg}`;
+    if (busBox) { busBox.classList.toggle('is-cable-car', vMeta.kind === 'cable_car'); busBox.innerHTML = `<div class="bus-halo"></div>${vMeta.svg}`; }
     const recBtn = document.getElementById('btn-recenter');
     if (recBtn) {
         const recTxt = `Recentrer sur le ${vMeta.label}`;
@@ -3790,9 +4245,83 @@ window.closeTimelineModal = function() {
     const modal = document.getElementById('timeline-modal');
     clearInterval(timelineInterval);
     clearInterval(timelineSyncInterval);
+    timelineInterval = null;
+    timelineSyncInterval = null;
     currentTripId = null;
+    const busEl = document.getElementById('timeline-bus');
+    if (busEl) busEl.style.display = 'none';
+    document.querySelectorAll('#timeline-road .road-chevrons').forEach(el => { el.style.display = 'none'; });
+    const recBtn = document.getElementById('btn-recenter');
+    if (recBtn) recBtn.style.display = 'none';
     animateCloseModal(modal);
 };
+
+function _resolveTimelineStopRoutes(stopObj) {
+    if (!stopObj || typeof stopObj !== 'object') return [];
+    const saved = (typeof getSavedState === 'function') ? getSavedState() : {};
+    const cache = saved.stop_routes_cache || {};
+    const meta = saved.routes_meta || {};
+    const candidates = [];
+
+    const pushSid = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s) return;
+        candidates.push(s);
+        if (s.startsWith('stop_point:')) candidates.push(s.replace(/^stop_point:/, 'stop_area:'));
+        if (s.startsWith('stop_area:')) candidates.push(s.replace(/^stop_area:/, 'stop_point:'));
+    };
+    pushSid(stopObj.stop_id);
+    pushSid(stopObj.parent_station);
+    pushSid(stopObj.stop_area_id);
+    if (Array.isArray(currentStopQuais)) {
+        currentStopQuais.forEach(pushSid);
+    }
+
+    let routes = [];
+    for (const sid of candidates) {
+        if (Array.isArray(cache[sid]) && cache[sid].length) {
+            routes = cache[sid];
+            break;
+        }
+    }
+
+    if (!routes.length && typeof stopsGeoCatalogCache !== 'undefined' && Array.isArray(stopsGeoCatalogCache)) {
+        const candSet = new Set(candidates);
+        const normName = String(stopObj.stop_name || '').trim().toLowerCase();
+        for (const st of stopsGeoCatalogCache) {
+            if (!st) continue;
+            if (candSet.has(st.stop_id) || (normName && String(st.stop_name || '').trim().toLowerCase() === normName)) {
+                if (Array.isArray(st.routes) && st.routes.length) {
+                    routes = st.routes;
+                    break;
+                }
+            }
+        }
+    }
+
+    const seen = new Set();
+    const out = [];
+    for (const r of routes) {
+        const code = String((r && (r.route_short_name || r.route_name)) || '').trim();
+        if (!code) continue;
+        const key = code.toUpperCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const m = meta[code] || meta[key] || {};
+        const bg = String((r && r.route_color) || m.color || 'e36c0a').replace(/^#/, '');
+        const fg = String((r && r.route_text_color) || m.text_color || 'ffffff').replace(/^#/, '');
+        out.push({ code, bg, fg });
+    }
+    return out;
+}
+
+function _getTimelineStopBadgesHtml(stopObj) {
+    const routes = _resolveTimelineStopRoutes(stopObj);
+    if (!routes.length) return '';
+    return `<div class="tl-stop-badges">` +
+        routes.map(r => `<span class="badge tl-stop-badge" style="background-color:#${escapeHtml(r.bg)};color:#${escapeHtml(r.fg)};">${escapeHtml(r.code)}</span>`).join('') +
+        `</div>`;
+}
 
 function renderTimelineDelayPill(delaySeconds) {
     const mins = Math.round((delaySeconds || 0) / 60);
@@ -3800,7 +4329,8 @@ function renderTimelineDelayPill(delaySeconds) {
     let level = 'tl-delay-low';
     if (mins >= 6) level = 'tl-delay-high';
     else if (mins >= 3) level = 'tl-delay-medium';
-    return `<span class="tl-delay-pill ${level}">+${mins} min</span>`;
+    const clockIcon = `<svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`;
+    return `<span class="tl-delay-pill ${level}">${clockIcon}<span>+${mins} min</span></span>`;
 }
 
 function isTimelineCurrentStop(stopObj) {
@@ -3871,23 +4401,75 @@ function _refreshTimelineAlertBadges() {
     }
 }
 
+function _handleTimelineTripMissing(tripId) {
+    if (currentTripId !== tripId) return;
+    clearInterval(timelineInterval);
+    clearInterval(timelineSyncInterval);
+    timelineInterval = null;
+    timelineSyncInterval = null;
+
+    const subEl = document.getElementById('timeline-subtitle');
+    if (subEl) subEl.textContent = 'Course terminée ou indisponible';
+
+    const busEl = document.getElementById('timeline-bus');
+    if (busEl) busEl.style.display = 'none';
+    document.querySelectorAll('#timeline-road .road-chevrons').forEach(el => { el.style.display = 'none'; });
+    const recBtn = document.getElementById('btn-recenter');
+    if (recBtn) recBtn.style.display = 'none';
+
+    const container = document.getElementById('timeline-content');
+    if (container) {
+        container.innerHTML = `
+            <div class="timeline-empty-state" style="text-align:center;padding:36px 18px;color:var(--text-muted);">
+                <p style="margin:0 0 8px 0;color:#ffffff;font-weight:700;">Ce véhicule n'apparaît plus dans le planning.</p>
+                <p style="margin:0 0 16px 0;font-size:0.9em;">Il a probablement atteint son terminus ou a été retiré du flux temps réel.</p>
+                <button type="button" class="btn-display" style="max-width:200px;" onclick="closeTimelineModal()">Fermer</button>
+            </div>
+        `;
+    }
+}
+
 async function renderTimelineData() {
-    if (!currentTripId) return;
+    const tripId = currentTripId;
+    if (!tripId) return;
+    const modal = document.getElementById('timeline-modal');
+    if (!modal || modal.style.display !== 'block' || modal.classList.contains('is-closing')) return;
+
     try {
         let stops = [];
+        let emptyConfirmed = false;
         try {
-            const res = await fetch(`/api/trip/${currentTripId}`);
+            const res = await fetch(`/api/trip/${encodeURIComponent(tripId)}`);
+            if (currentTripId !== tripId) return;
             syncServerUpdatedAt(res);
             if (res.ok) {
-                stops = await res.json();
-                if (Array.isArray(stops) && stops.length) saveTripStopsCache(currentTripId, stops);
+                const payload = await res.json();
+                if (currentTripId !== tripId) return;
+                if (Array.isArray(payload) && payload.length) {
+                    stops = payload;
+                    saveTripStopsCache(tripId, stops);
+                } else {
+                    emptyConfirmed = true;
+                    stops = getCachedTripStops(tripId) || [];
+                }
+            } else if (res.status === 404 || res.status === 410) {
+                emptyConfirmed = true;
+                stops = getCachedTripStops(tripId) || [];
             } else {
-                stops = getCachedTripStops(currentTripId);
+                stops = getCachedTripStops(tripId) || [];
             }
         } catch (_) {
-            stops = getCachedTripStops(currentTripId);
+            if (currentTripId !== tripId) return;
+            stops = getCachedTripStops(tripId) || [];
         }
-        if (stops.length === 0) return;
+
+        if (currentTripId !== tripId) return;
+        if (!Array.isArray(stops) || stops.length === 0) {
+            if (emptyConfirmed || !document.querySelector('.tl-stop')) {
+                _handleTimelineTripMissing(tripId);
+            }
+            return;
+        }
 
         const container = document.getElementById('timeline-content');
         const scrollArea = document.getElementById('timeline-scroll-area');
@@ -3920,6 +4502,7 @@ async function renderTimelineData() {
                     <div class="tl-stop${stopClasses}" style="--stagger-idx:${Math.min(i, 12)};" id="tl-stop-${i}" data-time="${realTime}" data-raw-time="${s.arrival_time}" data-delay="${s.delay || 0}">
                         <div class="tl-info">
                             <div class="tl-name"><span class="tl-name-row">${_renderTimelineStopAlertIcons(s)}<span>${s.stop_name}</span></span></div>
+                            ${_getTimelineStopBadgesHtml(s)}
                             <div class="tl-time" id="tl-time-${i}"></div>
                             ${isLast ? '<div class="tl-terminus-tag">Terminus</div>' : ''}
                         </div>
@@ -3947,6 +4530,25 @@ async function renderTimelineData() {
                 if (nameEl) {
                     nameEl.innerHTML = `<span class="tl-name-row">${_renderTimelineStopAlertIcons(s)}<span>${s.stop_name}</span></span>`;
                 }
+                const infoEl = stopEl ? stopEl.querySelector('.tl-info') : null;
+                if (infoEl) {
+                    const nextBadgesHtml = _getTimelineStopBadgesHtml(s);
+                    const curBadgesEl = infoEl.querySelector('.tl-stop-badges');
+                    if (nextBadgesHtml) {
+                        if (curBadgesEl) {
+                            const tmp = document.createElement('div');
+                            tmp.innerHTML = nextBadgesHtml;
+                            if (curBadgesEl.outerHTML !== tmp.firstElementChild.outerHTML) {
+                                curBadgesEl.outerHTML = nextBadgesHtml;
+                            }
+                        } else if (nameEl) {
+                            nameEl.insertAdjacentHTML('afterend', nextBadgesHtml);
+                        }
+                    } else if (curBadgesEl) {
+                        curBadgesEl.remove();
+                    }
+                }
+                if (!stopEl) return;
                 stopEl.dataset.time = realTime;
                 stopEl.dataset.rawTime = s.arrival_time;
                 stopEl.dataset.delay = s.delay || 0;
@@ -3964,6 +4566,7 @@ async function renderTimelineData() {
             const passedGrace = currentTimelineVehicleKind === 'metro' ? 0 : 15;
             const isPassed = tCurrent < now - passedGrace;
 
+            if (!stopEl || !timeEl) continue;
             if (isPassed) {
                 stopEl.classList.add('tl-passed');
                 timeEl.innerHTML = `<span class="tl-passed-label">${formatTime(stops[i].arrival_time)} • Passé</span>`;
@@ -3979,20 +4582,24 @@ async function renderTimelineData() {
                 const segEl = document.getElementById(`tl-seg-${i}`);
                 const durEl = document.getElementById(`tl-dur-${i}`);
 
-                const height = Math.max(46, Math.min(165, (dt / 60) * 28));
-                segEl.style.height = `${height}px`;
+                if (segEl) {
+                    const height = Math.max(46, Math.min(165, (dt / 60) * 28));
+                    segEl.style.height = `${height}px`;
 
-                const mins = Math.round(dt / 60);
-                if (height >= 54 && mins >= 1) {
-                    durEl.innerText = `${mins} min`;
-                    durEl.style.display = 'inline-block';
-                } else {
-                    durEl.style.display = 'none';
+                    const mins = Math.round(dt / 60);
+                    if (durEl) {
+                        if (height >= 54 && mins >= 1 && mins <= 120) {
+                            durEl.innerHTML = `<svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span>${mins} min</span>`;
+                            durEl.style.display = 'inline-flex';
+                        } else {
+                            durEl.style.display = 'none';
+                        }
+                    }
+
+                    const segPassed = tNext < now - passedGrace;
+                    segEl.classList.toggle('tl-passed', segPassed);
+                    stopEl.classList.toggle('tl-out-passed', segPassed);
                 }
-
-                const segPassed = tNext < now - passedGrace;
-                segEl.classList.toggle('tl-passed', segPassed);
-                stopEl.classList.toggle('tl-out-passed', segPassed);
             }
         }
 
@@ -4053,7 +4660,7 @@ function updateBusPosition() {
         found = true;
     }
 
-    if (found) {
+    if (found && busEl) {
         const busHeight = 92;
         const isInitial = busEl.style.display === 'none';
         const topChev = roadEl ? roadEl.querySelector('.road-chevrons-top') : null;
@@ -4121,8 +4728,8 @@ function syncEmptySavedStopsLayout() {
 
 // --- DEBOUNCE RECHERCHE SANS MINIMUM ---
 (() => {
-  if (window.__tisseoSearchDebounceInstalled) return;
-  window.__tisseoSearchDebounceInstalled = true;
+  if (window.__tousteoSearchDebounceInstalled) return;
+  window.__tousteoSearchDebounceInstalled = true;
 
   const DEBOUNCE_MS = 180;
   let timerId = null;
@@ -4212,8 +4819,8 @@ function syncEmptySavedStopsLayout() {
 
 // --- LIMITE & COMPTEUR DE CARACTÈRES SUGGESTION ---
 (() => {
-  if (window.__tisseoGotifyCounterInstalled) return;
-  window.__tisseoGotifyCounterInstalled = true;
+  if (window.__tousteoGotifyCounterInstalled) return;
+  window.__tousteoGotifyCounterInstalled = true;
 
   const LIMIT_MSG = 500;
   const LIMIT_CONTACT = 60;
@@ -4272,8 +4879,8 @@ function syncEmptySavedStopsLayout() {
 
 // --- LOGIQUE BADGES INFO-TRAFIC MODE ARRÊT ---
 (() => {
-  if (window.__tisseoStopAlertBadgesInstalled) return;
-  window.__tisseoStopAlertBadgesInstalled = true;
+  if (window.__tousteoStopAlertBadgesInstalled) return;
+  window.__tousteoStopAlertBadgesInstalled = true;
 
   let forceShowAllInactive = false;
   let lastStopLabel = "";
@@ -4431,8 +5038,8 @@ function syncEmptySavedStopsLayout() {
 
 // --- ACCÈS /DEBUG PAR 8 CLICS SUR LE LOGO ---
 (() => {
-  if (window.__tisseoLogoDebugTriggerInstalled) return;
-  window.__tisseoLogoDebugTriggerInstalled = true;
+  if (window.__tousteoLogoDebugTriggerInstalled) return;
+  window.__tousteoLogoDebugTriggerInstalled = true;
 
   const TARGET_TAPS = 8;
   const WINDOW_MS = 2500;
@@ -4457,7 +5064,7 @@ function syncEmptySavedStopsLayout() {
 })();
 
 (function(){
-  const FB_CD_KEY = "tisseo_feedback_cd_until_v1";
+  const FB_CD_KEY = "tousteo_feedback_cd_until_v1";
   const FB_CD_SEC = 60;
 
   function getFbRemSec() {
@@ -4516,7 +5123,7 @@ function syncEmptySavedStopsLayout() {
     }
   }, true);
 
-  window.__tisseoNotifyFeedbackSent = function() {
+  window.__tousteoNotifyFeedbackSent = function() {
     setFbCooldown(FB_CD_SEC);
     const statusEl = document.getElementById("feedback-status");
     if (statusEl) statusEl.dataset.cdActive = "1";
@@ -4543,7 +5150,7 @@ function _fmtSecToClock(val) {
 
 function _getSavedFavoritesSafe() {
   try {
-    const saved = typeof getSavedState === "function" ? getSavedState() : JSON.parse(localStorage.getItem("tisseo_nano_state_v1") || "{}");
+    const saved = typeof getSavedState === "function" ? getSavedState() : JSON.parse(localStorage.getItem("tousteo_nano_state_v1") || "{}");
     const favs = Array.isArray(saved?.favorites) ? saved.favorites : [];
     const routesCache = saved?.stop_routes_cache || {};
     const seen = new Set();
@@ -5028,7 +5635,7 @@ window.setCrowdCategory = function(cat) {
             b.classList.toggle('is-dimmed', crowdSelectedLines.size > 0 && !on);
         });
     }
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
     if (typeof _crowdRefreshFormFields === 'function') _crowdRefreshFormFields();
     if (typeof _crowdUpdateProgressiveVisibility === 'function') _crowdUpdateProgressiveVisibility();
     if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
@@ -5099,7 +5706,7 @@ window.switchCrowdAlertTab = function(tab) {
     if (pA) pA.style.display = crowdTab === 'alert' ? '' : 'none';
     if (pV) pV.style.display = crowdTab === 'view' ? '' : 'none';
     if (crowdTab === 'view') { _crowdUpdateLocateButtonUI(); _crowdSyncRadiusButtons(); _crowdFetchAndRenderView();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview(); }
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview(); }
 };
 
 window.setCrowdAlertKind = function() { crowdKind = 'outage'; _crowdRefreshFormFields(); };
@@ -5112,7 +5719,7 @@ function _crowdSetStop(stopId, stopName) {
     if (inp) inp.value = crowdStop.stop_name;
     const sug = document.getElementById('crowd-stop-suggestions');
     if (sug) sug.style.display = 'none';
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
     _crowdLoadStopContext(stopId);
 }
 
@@ -5160,7 +5767,7 @@ function _crowdNormText(str) {
         .trim();
 }
 
-function _crowdFindMatchingTisseoInfos(linesList) {
+function _crowdFindMatchingTousteoInfos(linesList) {
     if (!Array.isArray(allAlerts) || allAlerts.length === 0) return [];
     const targetLines = new Set(
         (linesList || []).map(l => String(l || '').trim().toUpperCase()).filter(Boolean)
@@ -5243,17 +5850,17 @@ function _crowdRenderUserAlertDedupCard(a) {
     return _crowdCardHtml(a);
 }
 
-function _crowdRenderTisseoDedupBox(linesList) {
+function _crowdRenderTousteoDedupBox(linesList) {
     const userMatches = _crowdFindMatchingUserAlerts(linesList);
-    const tisseoMatches = _crowdFindMatchingTisseoInfos(linesList);
-    if (!userMatches.length && !tisseoMatches.length) return '';
+    const tousteoMatches = _crowdFindMatchingTousteoInfos(linesList);
+    if (!userMatches.length && !tousteoMatches.length) return '';
 
     const userHtml = userMatches.length
         ? `<div class="crowd-dedup-subblock"><div class="crowd-dedup-sublabel"></div><div class="departures-cards-list crowd-dedup-user-list">${userMatches.map(_crowdRenderUserAlertDedupCard).join('')}</div></div>`
         : '';
 
-    const tisseoHtml = tisseoMatches.length
-        ? `<div class="crowd-dedup-subblock"><div class="crowd-dedup-sublabel">Infos Tisséo</div><div class="crowd-dedup-list">${tisseoMatches.map(({ alert, idx }) => {
+    const tousteoHtml = tousteoMatches.length
+        ? `<div class="crowd-dedup-subblock"><div class="crowd-dedup-sublabel">Infos Toustéo</div><div class="crowd-dedup-list">${tousteoMatches.map(({ alert, idx }) => {
             const bg = String(alert.route_color || 'e36c0a').replace(/^#/, '');
             const fg = String(alert.route_text_color || 'ffffff').replace(/^#/, '');
             const rName = alert.route_name || 'Global';
@@ -5261,20 +5868,20 @@ function _crowdRenderTisseoDedupBox(linesList) {
         }).join('')}</div></div>`
         : '';
 
-    return `<div id="crowd-tisseo-dedup-box" class="crowd-dedup-box"><div class="crowd-dedup-title"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span> Pas déjà annoncé ? <small style="opacity:0.75;font-weight:600;">(${typeof _crowdCategoryLabel === 'function' ? _crowdCategoryLabel(crowdCategory) : ''})</small></span></div>${userHtml}${tisseoHtml}</div>`;
+    return `<div id="crowd-tousteo-dedup-box" class="crowd-dedup-box"><div class="crowd-dedup-title"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span> Pas déjà annoncé ? <small style="opacity:0.75;font-weight:600;">(${typeof _crowdCategoryLabel === 'function' ? _crowdCategoryLabel(crowdCategory) : ''})</small></span></div>${userHtml}${tousteoHtml}</div>`;
 }
 
-function _crowdSyncTisseoDedupPreview() {
+function _crowdSyncTousteoDedupPreview() {
     const statusEl = document.getElementById('crowd-alert-status');
     if (!statusEl) return;
-    const existing = document.getElementById('crowd-tisseo-dedup-box');
+    const existing = document.getElementById('crowd-tousteo-dedup-box');
     const activeLines = crowdSelectedLines.size > 0
         ? Array.from(crowdSelectedLines)
         : crowdStopRoutesList
             .filter(r => crowdMode === 'all' || _crowdDetectMode(r) === crowdMode)
             .map(r => r.route_short_name)
             .filter(Boolean);
-    const html = _crowdRenderTisseoDedupBox(activeLines);
+    const html = _crowdRenderTousteoDedupBox(activeLines);
     if (!html) {
         if (existing) existing.remove();
         return;
@@ -5310,7 +5917,7 @@ function _crowdUpdateProgressiveVisibility() {
     const lineLabel = document.getElementById('crowd-line-label');
     const lineGroup = lineRow || (linePills ? linePills.closest('.itin-field-group') : null);
     const catGroup = document.getElementById('crowd-category-group');
-    const dedupBox = document.getElementById('crowd-tisseo-dedup-box');
+    const dedupBox = document.getElementById('crowd-tousteo-dedup-box');
 
     if (!hasStop) {
         if (modeRow) modeRow.style.display = 'none';
@@ -5371,7 +5978,7 @@ function _crowdRefreshFormFields() {
         }
     }
     window.onCrowdLineChange();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
     if (typeof _crowdUpdateProgressiveVisibility === 'function') _crowdUpdateProgressiveVisibility();
 }
 
@@ -5394,7 +6001,7 @@ window._crowdToggleLinePill = function(code) {
         b.classList.toggle('is-dimmed', hasSel && !on);
     });
     window.onCrowdLineChange();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
 };
 
 window.onCrowdLineChange = async function() {
@@ -5603,7 +6210,7 @@ async function _crowdSubmitAlert() {
         if (res.ok && data.ok) {
             if (navigator.vibrate) { try { navigator.vibrate(25); } catch (_) {} }
             _crowdSetStatus(data.merged ? `Alerte confirmée (${data.confirmations}x) • 30 min.` : 'Alerte envoyée • valable 30 min.', 'is-ok');
-        if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+        if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
             setTimeout(() => { _crowdResetHoldUI(); window.switchCrowdAlertTab('view'); }, 650);
         } else { const errTxt = (data.error === 'Ligne obligatoire pour une panne' && (typeof crowdCategory !== 'undefined' && crowdCategory === 'pmr_access'))
             ? 'Envoi impossible pour l’accès PMR.'
@@ -5852,7 +6459,7 @@ window.toggleCrowdViewLine = function(upperCode) {
     renderCrowdAlertsView();
 };
 
-const _CROWD_VOTES_STORAGE_KEY = 'tisseo_crowd_votes_v1';
+const _CROWD_VOTES_STORAGE_KEY = 'tousteo_crowd_votes_v1';
 
 function _crowdGetVotesMap() {
     try {
@@ -6097,7 +6704,7 @@ window.confirmCrowdAlert = async function(id) {
         } catch (_) {}
     }
     _crowdFetchAndRenderView();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
 };
 
 window.resolveCrowdAlert = async function(id) {
@@ -6123,7 +6730,7 @@ window.resolveCrowdAlert = async function(id) {
         } catch (_) {}
     }
     _crowdFetchAndRenderView();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
 };
 
 window.renderCrowdAlertsView = function() {
@@ -6277,7 +6884,7 @@ document.addEventListener('DOMContentLoaded', () => {
         holdBtn.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _crowdSubmitAlert(); } });
     }
     _crowdFetchAndRenderView();
-    if (typeof _crowdSyncTisseoDedupPreview === 'function') _crowdSyncTisseoDedupPreview();
+    if (typeof _crowdSyncTousteoDedupPreview === 'function') _crowdSyncTousteoDedupPreview();
     setInterval(_crowdFetchAndRenderView, 30000);
 });
 

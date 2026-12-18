@@ -4,13 +4,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Tisséo Nano — Horaires de Bus en Temps Réel</title>
-    <meta name="description" content="Consultez les horaires et l'info-trafic du réseau Tisséo à Toulouse en temps réel sur votre mobile.">
+    <title>Toustéo — Horaires de Bus en Temps Réel</title>
+    <meta name="description" content="Consultez les horaires et l'info-trafic du réseau Toustéo à Toulouse en temps réel sur votre mobile.">
     <!-- Balises OpenGraph -->
-    <meta property="og:site_name" content="Tisséo Nano">
-    <meta property="og:title" content="Tisséo Nano — Horaires en Temps Réel">
+    <meta property="og:site_name" content="Toustéo">
+    <meta property="og:title" content="Toustéo — Horaires en Temps Réel">
     <meta property="og:description" content="Horaires et Info-Trafic en temps réel pour le réseau Tisséo.">
-    <meta property="og:image" content="/logo.png">
+    <meta property="og:image" content="/logo.webp">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
     <!-- PWA & Icônes -->
@@ -89,17 +89,17 @@
             <!-- Identité visuelle sur l'écran d'accueil -->
             <div id="empty-state-brand" class="empty-state-brand">
                 <div class="empty-state-logo-wrap">
-                    <img src="/logo.webp" alt="Tisséo Nano" class="empty-state-logo">
+                    <img src="/logo.webp" alt="Toustéo" class="empty-state-logo">
                 </div>
-                <h1 class="home-app-title">Tisséo Nano</h1>
-                <p class="home-app-subtitle">Horaires et trafic en temps réel</p>
+                <h1 class="home-app-title">Toustéo</h1>
+                <p class="home-app-subtitle">L'app communautaire des transports toulousains</p>
             </div>
 
             <!-- Barre de recherche -->
             <div class="filter-group" id="stop-search-box">
                 <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 <label for="stop-search-input" class="visually-hidden" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;">Chercher un arrêt ou une rue</label>
-                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt ou une rue (ex: Jean Jaurès)" autocomplete="off" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt ou une rue" autocomplete="off" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
                 <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
                     <span data-ui-icon="pin" data-icon-size="16" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
@@ -146,9 +146,9 @@
             </div>
             <div class="fullscreen-modal-body help-modal-body">
                 <div class="help-intro">
-                    <p><strong>Tisséo Nano</strong> permet de consulter en un coup d'œil les prochains passages en temps réel, la position estimée des véhicules sur leur trajet et les alertes trafic du réseau Tisséo (Toulouse et sa métropole).</p>
+                    <p><strong>Toustéo</strong> permet de consulter en un coup d'œil les prochains passages en temps réel, la position estimée des véhicules sur leur trajet et les alertes trafic du réseau Toustéo (Toulouse et sa métropole).</p>
                     <p>L'application fonctionne sans création de compte, ne collecte aucune donnée personnelle et mémorise automatiquement vos préférences directement sur votre appareil.</p>
-                    <p><small>Projet personnel et indépendant de <a href="https://goud.so" target="_blank" rel="noopener noreferrer">Phil_Goud</a> basé sur les API publiques open data. Tisséo est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</small></p>
+                    <p><small>Projet personnel et indépendant de <a href="https://goud.so" target="_blank" rel="noopener noreferrer">Phil_Goud</a> basé sur les API publiques open data. Toustéo est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</small></p>
                 </div>
 
                 <details class="help-accordion" open>
@@ -229,7 +229,7 @@
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p>Le panneau <strong>Info-Trafic</strong> recense les perturbations, travaux et déviations en cours sur l'ensemble du réseau Tisséo.</p>
+                        <p>Le panneau <strong>Info-Trafic</strong> recense les perturbations, travaux et déviations en cours sur l'ensemble du réseau Toustéo.</p>
                         <p>Dès que vous sélectionnez un arrêt, les alertes sont <strong>automatiquement filtrées</strong> sur les lignes qui le desservent. Vous pouvez à tout moment toucher les badges de lignes en haut du panneau Info-Trafic (y compris <strong>Global</strong>) pour ajouter ou retirer des lignes, puis cliquer sur une alerte pour en lire le détail complet.</p>
                     </div>
                 </details>
@@ -243,7 +243,7 @@
                     <div class="details-content">
                         <p><strong>Mode Panneau :</strong> à droite de la barre de filtres d'un arrêt, l'icône d'<strong>écran d'affichage</strong> ouvre la vue grand format (<code>/display</code>) avec horloge temps réel, actualisation toutes les 30 secondes et bandeau d'info-trafic défilant.</p>
                         <p><strong>Liens partageables :</strong> l'adresse dans la barre de navigation se met à jour en temps réel (<code>?stop_id=...&amp;lines=...</code>) pour partager une vue déjà filtrée.</p>
-                        <p><strong>Installation PWA :</strong> depuis le menu de votre navigateur (<em>« Ajouter à l'écran d'accueil »</em> sur mobile ou <em>« Installer »</em> sur ordinateur), ajoutez Tisséo Nano comme application plein écran.</p>
+                        <p><strong>Installation PWA :</strong> depuis le menu de votre navigateur (<em>« Ajouter à l'écran d'accueil »</em> sur mobile ou <em>« Installer »</em> sur ordinateur), ajoutez Toustéo comme application plein écran.</p>
                     </div>
                 </details>
 
@@ -254,7 +254,7 @@
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p><strong>Aucun compte, aucun traceur :</strong> Tisséo Nano fonctionne sans inscription et n'utilise aucun cookie publicitaire, outil de mesure d'audience ou traceur tiers.</p>
+                        <p><strong>Aucun compte, aucun traceur :</strong> Toustéo fonctionne sans inscription et n'utilise aucun cookie publicitaire, outil de mesure d'audience ou traceur tiers.</p>
                         <p><strong>Géolocalisation 100 % locale :</strong> lorsque vous utilisez <em>« Se localiser »</em>, le calcul des arrêts les plus proches est réalisé directement sur votre appareil à partir d'un catalogue mis en cache. Vos coordonnées GPS ne sont jamais envoyées au serveur.</p>
                         <p><strong>Serveur sans journaux d'accès (No-Log) :</strong> aucune adresse IP, aucun historique de recherche ni aucun arrêt consulté n'est enregistré dans les journaux du serveur ou du proxy.</p>
                         <p><strong>Données stockées uniquement chez vous :</strong> votre dernier arrêt, vos arrêts favoris et vos filtres de lignes/directions sont conservés exclusivement dans le stockage local de votre navigateur (<code>localStorage</code>). Vous pouvez les effacer à tout moment en vidant les données du site dans les réglages de votre navigateur.</p>
@@ -315,7 +315,7 @@
                         <label for="itin-from-input" class="itin-label">Départ</label>
                         <div class="filter-group itin-search-box">
                             <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
-                            <input type="text" id="itin-from-input" placeholder="Arrêt ou rue de départ (ex: Arènes)" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
+                            <input type="text" id="itin-from-input" placeholder="Arrêt ou rue de départ" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
                             <button type="button" id="itin-nearby-btn" class="nearby-input-btn" onclick="locateItineraryDeparture()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
                                 <span data-ui-icon="pin" data-icon-size="16" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             </button>
@@ -385,7 +385,7 @@
                     <span data-ui-icon="warn" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <div class="crowd-modal-title-stack">
                         <h3 id="crowd-alert-modal-title">Alertes communauté</h3>
-                        <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Tisséo, limité aux utilisateurs de l'application</p>
+                        <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Toustéo, limité aux utilisateurs de l'application</p>
                     </div>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeCrowdAlertModal()" aria-label="Fermer">

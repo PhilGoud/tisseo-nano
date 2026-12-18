@@ -3,27 +3,27 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ stop_name }} — Panneau de Départ Tisséo en Temps Réel</title>
-    <meta name="description" content="Prochains départs et horaires en temps réel pour l'arrêt {{ stop_name }} sur le réseau Tisséo.">
+    <title>{{ stop_name }} — Panneau de Départ Toustéo en Temps Réel</title>
+    <meta name="description" content="Prochains départs et horaires en temps réel pour l'arrêt {{ stop_name }} sur le réseau Toustéo.">
     <!-- Balises OpenGraph Dynamiques -->
-    <meta property="og:site_name" content="Tisséo Nano">
+    <meta property="og:site_name" content="Toustéo">
     <meta property="og:title" content="{{ stop_name }} — Prochains passages en temps réel">
     <meta property="og:description" content="Consultez les prochains passages en temps réel à l'arrêt {{ stop_name }}.">
     <meta property="og:image" content="/og.png">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
     <!-- PWA & Icônes -->
-    <link rel="icon" href="/logo.png">
+    <link rel="icon" href="/logo.webp">
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#1b1642">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="apple-touch-icon" href="/logo.png">
+    <link rel="apple-touch-icon" href="/logo.webp">
     <link rel="stylesheet" href="/style.css?v=v1797468807">
 </head>
 <body data-page="display" data-server-updated-at="{{ server_updated_at }}" data-stop-id="{{ stop_id }}" data-stop-name="{{ stop_name }}" class="display-page">
     <div class="board">
-        <!-- En-tête dégradé rose Tisséo pleine largeur -->
+        <!-- En-tête dégradé rose Toustéo pleine largeur -->
         <div class="header display-top-header">
             <div class="display-header-left">
                 <a href="/?stop_id={{ stop_id }}&amp;stop_name={{ stop_name | urlencode }}" id="display-back-link" class="btn-header-circle" title="Retour à la vue mobile" aria-label="Retour à la vue mobile">
@@ -84,7 +84,7 @@
             </div>
         </div>
 
-        <div id="board-footer" class="board-footer">Données temps réel Tisséo • Prochains départs à {{ stop_name }}</div>
+        <div id="board-footer" class="board-footer">Données temps réel Toustéo • Prochains départs à {{ stop_name }}</div>
     </div>
 
     <!-- Panneau latéral Info-Trafic -->

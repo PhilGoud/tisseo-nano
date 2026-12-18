@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Assistance & Vérification des horaires — Tisséo</title>
+  <title>Assistance & Vérification des horaires — Toustéo</title>
   <link rel="stylesheet" href="/style.css?v=v1797440361">
   <style>
     .dbg-wrap { max-width: 880px; margin: 22px auto; padding: 0 14px 48px; }
@@ -28,9 +28,9 @@
       padding: 11px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.18);
       background: rgba(255,255,255,.08); color: #fff; font-size: .95rem; width: 100%; box-sizing: border-box; font-family: inherit;
     }
-    input:focus, textarea:focus { outline: 2px solid var(--tisseo-pink); border-color: transparent; }
-    button.primary-btn { background: var(--tisseo-pink); border: none; font-weight: 700; cursor: pointer; height: 43px; padding: 0 22px; white-space: nowrap; }
-    button.primary-btn:hover:not(:disabled) { background: var(--tisseo-pink-hover); }
+    input:focus, textarea:focus { outline: 2px solid var(--tousteo-pink); border-color: transparent; }
+    button.primary-btn { background: var(--tousteo-pink); border: none; font-weight: 700; cursor: pointer; height: 43px; padding: 0 22px; white-space: nowrap; }
+    button.primary-btn:hover:not(:disabled) { background: var(--tousteo-pink-hover); }
     button:disabled { opacity: .55; cursor: not-allowed !important; }
 
     .context-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,.09); }
@@ -54,15 +54,15 @@
     .support-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .act-btn { background: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.2); color: #fff; border-radius: 9px; padding: 7px 13px; font-size: .82rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
     .act-btn:hover:not(:disabled) { background: rgba(255,255,255,.2); }
-    .act-btn.pink { background: var(--tisseo-pink); border-color: transparent; }
-    .act-btn.pink:hover:not(:disabled) { background: var(--tisseo-pink-hover); }
+    .act-btn.pink { background: var(--tousteo-pink); border-color: transparent; }
+    .act-btn.pink:hover:not(:disabled) { background: var(--tousteo-pink-hover); }
     .gotify-drawer { margin-top: 11px; padding-top: 11px; border-top: 1px solid rgba(255,255,255,.08); display: none; }
     .gotify-drawer select {
       padding: 10px 12px; border-radius: 11px; border: 1px solid rgba(255,255,255,.18);
       background: #1c1236; color: #fff; font-size: .88rem; width: 100%; box-sizing: border-box;
       font-family: inherit; margin-bottom: 8px;
     }
-    .gotify-drawer select:focus { outline: 2px solid var(--tisseo-pink); border-color: transparent; }
+    .gotify-drawer select:focus { outline: 2px solid var(--tousteo-pink); border-color: transparent; }
     .gotify-note-wrap { display: none; margin-bottom: 8px; }
     .gotify-meta-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .75rem; color: var(--text-muted); margin-top: 4px; }
     .gotify-drawer textarea { min-height: 68px; resize: vertical; font-size: .86rem; margin-bottom: 8px; }
@@ -116,7 +116,7 @@
     <div class="dbg-top">
       <div>
         <h1 class="dbg-title">Un bus manque à l'appel ?</h1>
-        <p class="dbg-sub">Vérifiez en direct si un horaire absent vient d'une fin de service, d'une perturbation Tisséo, d'un bus non suivi par GPS ou d'un souci d'affichage.</p>
+        <p class="dbg-sub">Vérifiez en direct si un horaire absent vient d'une fin de service, d'une perturbation Toustéo, d'un bus non suivi par GPS ou d'un souci d'affichage.</p>
       </div>
       <a class="dbg-back" href="/">← Retour aux horaires</a>
     </div>
@@ -147,7 +147,7 @@
   <script>
     (function () {
       const COOLDOWN_MS = 60000;
-      const GOTIFY_STORAGE_KEY = "tisseo_dbg_gotify_cd_v1";
+      const GOTIFY_STORAGE_KEY = "tousteo_dbg_gotify_cd_v1";
 
       const gotifyEnabled = document.body.getAttribute("data-gotify") === "1";
       const qs = new URLSearchParams(location.search);
@@ -370,7 +370,7 @@
             <div class="step-val">${esc(mainVal)}</div>
             <div class="step-sub">${esc(subVal)}</div>
           </div>
-          <p class="step-help">Vérifie si la ligne circule théoriquement à cette heure sur les fiches Tisséo (repère global regroupant les deux sens et tous les jours).</p>
+          <p class="step-help">Vérifie si la ligne circule théoriquement à cette heure sur les fiches Toustéo (repère global regroupant les deux sens et tous les jours).</p>
         </div>`;
       }
 
@@ -385,7 +385,7 @@
         const lineLabel = ((d.line && d.line.matched_routes && d.line.matched_routes[0] && d.line.matched_routes[0].route_short_name) || d.query.line);
         return `<div class="unserved-banner">
           <strong>⚠️ Ligne ${esc(lineLabel)} non prévue à l'arrêt « ${esc(stopName)} » :</strong>
-          d'après le plan habituel du réseau Tisséo, cette ligne ne s'arrête pas ici. Vérifiez s'il existe un arrêt du même nom dans une autre commune (utilisez la recherche par nom en haut de page).
+          d'après le plan habituel du réseau Toustéo, cette ligne ne s'arrête pas ici. Vérifiez s'il existe un arrêt du même nom dans une autre commune (utilisez la recherche par nom en haut de page).
         </div>`;
       }
 
@@ -438,7 +438,7 @@
           submitBtn.textContent = "Vérification…";
         }
         o.style.display = "block";
-        o.innerHTML = '<p style="margin:0;color:var(--text-muted)">⏳ Vérification en cours auprès de l\'application et des données en direct de Tisséo…</p>';
+        o.innerHTML = '<p style="margin:0;color:var(--text-muted)">⏳ Vérification en cours auprès de l\'application et des données en direct de Toustéo…</p>';
 
         try {
           const r = await fetch("/api/debug/check?" + u.toString());
@@ -456,7 +456,7 @@
           const isOk = st === "ok_donnees";
           const isErr = st.startsWith("appli_");
           const cls = isOk ? "ok" : (isErr ? "err" : "");
-          const badgeTxt = isOk ? "✅ Fonctionnement normal" : (isErr ? "❌ Saisie à vérifier" : "ℹ️ Information réseau Tisséo");
+          const badgeTxt = isOk ? "✅ Fonctionnement normal" : (isErr ? "❌ Saisie à vérifier" : "ℹ️ Information réseau Toustéo");
 
           const rt = d.rt_live || {};
           const ln = d.line || {};
@@ -467,7 +467,7 @@
           const alerts = (rt.alerts_for_line_rt && rt.alerts_for_line_rt.length ? rt.alerts_for_line_rt : (ln.alerts || []));
 
           const alertsHtml = alerts.length
-            ? `<div class="alert-box"><strong>⚠️ Info trafic Tisséo en cours sur cette ligne :</strong> ${alerts.map(a => esc(a.header)).join(" • ")}</div>`
+            ? `<div class="alert-box"><strong>⚠️ Info trafic Toustéo en cours sur cette ligne :</strong> ${alerts.map(a => esc(a.header)).join(" • ")}</div>`
             : "";
 
           const dbPastNote = dbPast > 0 ? ` (dont ${dbPast} déjà passé${dbPast > 1 ? "s" : ""} non affiché${dbPast > 1 ? "s" : ""})` : "";
@@ -493,7 +493,7 @@
             `- **Affectation à l'arrêt :** **${affectationTxt}**`,
             `- **Diagnostic :** ${(d.verdict && d.verdict.title) || ""}`,
             `- **Appli :** ${ln.future_stops || 0} bus à venir (sur ${ln.trips_in_db || 0} sur la ligne)`,
-            `- **Direct GPS Tisséo :** ${rtFuture} bus à venir (sur ${rt.trip_updates_for_line || 0} sur la ligne)`,
+            `- **Direct GPS Toustéo :** ${rtFuture} bus à venir (sur ${rt.trip_updates_for_line || 0} sur la ligne)`,
             `- **Fin théorique :** ${th.last_time || "aucune"}`,
             `- **Alertes trafic :** ${alertTitles}`,
             `- **Lien :** ${location.href}`
@@ -559,11 +559,11 @@
 
               <div class="step-box">
                 <div>
-                  <div class="step-label">2. Suivi GPS Tisséo en direct</div>
+                  <div class="step-label">2. Suivi GPS Toustéo en direct</div>
                   <div class="step-val">${esc(rtFuture)} bus à venir</div>
                   <div class="step-sub">${esc(rt.trip_updates_for_line || 0)} bus en circulation sur la ligne${esc(rtPastNote)}</div>
                 </div>
-                <p class="step-help">Vérification instantanée auprès d'Open Data Tisséo : indique les bus qui transmettent réellement leur position GPS.</p>
+                <p class="step-help">Vérification instantanée auprès d'Open Data Toustéo : indique les bus qui transmettent réellement leur position GPS.</p>
               </div>
 
               ${buildTheoreticalCard(th)}
@@ -581,8 +581,8 @@
                 Ce bloc contient la réponse technique complète ayant servi à établir le diagnostic ci-dessus :
                 <ul>
                   <li><strong>Application (<code>stop</code> et <code>line</code>)</strong> : les quais associés à votre arrêt et les prochains bus actuellement enregistrés par l'application.</li>
-                  <li><strong>Direct Tisséo (<code>rt_live</code>)</strong> : les données brutes renvoyées par Tisséo à la seconde où vous avez lancé le test.</li>
-                  <li><strong>Fiches officielles (<code>theoretical</code>)</strong> : les repères horaires théoriques enregistrés dans les fiches Tisséo.</li>
+                  <li><strong>Direct Toustéo (<code>rt_live</code>)</strong> : les données brutes renvoyées par Toustéo à la seconde où vous avez lancé le test.</li>
+                  <li><strong>Fiches officielles (<code>theoretical</code>)</strong> : les repères horaires théoriques enregistrés dans les fiches Toustéo.</li>
                 </ul>
                 Si vous utilisez le bouton <em>Envoyer ce rapport au support</em> ci-dessus, ce bloc est déjà transmis automatiquement.
               </div>

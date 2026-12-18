@@ -6,7 +6,7 @@ function fetchWithTimeout(request, timeoutMs = 3500) {
     .finally(() => clearTimeout(timer));
 }
 
-const CACHE_NAME = 'tisseo-v31';
+const CACHE_NAME = 'tousteo-v31';
 const ASSETS = [
     '/',
     '/style.css?v=v1797468807',
@@ -27,7 +27,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((keys) =>
             Promise.all(
                 keys
-                    .filter((key) => key.startsWith('tisseo-') && key !== CACHE_NAME)
+                    .filter((key) => key.startsWith('tousteo-') && key !== CACHE_NAME)
                     .map((key) => caches.delete(key))
             )
         ).then(() => self.clients.claim())

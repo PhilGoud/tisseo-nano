@@ -8,7 +8,7 @@ HASH_FILE="$STATE_DIR/last_sha256"
 TMP_GZ="/tmp/ban_adresses_31_latest.csv.gz"
 LOG_FILE="$SCRIPT_DIR/sync_ban_31.log"
 BAN_URL="https://adresse.data.gouv.fr/data/ban/adresses/latest/csv/adresses-31.csv.gz"
-CONTAINER_NAME="tisseo"
+CONTAINER_NAME="tousteo"
 
 mkdir -p "$DATA_DIR" "$STATE_DIR"
 
@@ -38,7 +38,7 @@ import sys
 import urllib.request
 
 url, out_gz = sys.argv[1], sys.argv[2]
-headers = {"User-Agent": "tisseo-nano-ban-sync/1.0"}
+headers = {"User-Agent": "tousteo-nano-ban-sync/1.0"}
 
 req = urllib.request.Request(url, headers=headers)
 with urllib.request.urlopen(req, timeout=120) as resp, open(out_gz, "wb") as f:
@@ -157,7 +157,7 @@ fi
 if [[ -n "${GOTIFY_URL:-}" && -n "${GOTIFY_TOKEN:-}" ]]; then
     curl -fsS -X POST "${GOTIFY_URL%/}/message?token=${GOTIFY_TOKEN}" \
         -H "Content-Type: application/json" \
-        -d "{\"title\":\"Tisséo Nano — BAN 31 mise à jour\",\"message\":\"Nouvelle base rues 31 générée (${NEW_SHA:0:12}).\",\"priority\":3}" >/dev/null 2>&1 || true
+        -d "{\"title\":\"Toustéo — BAN 31 mise à jour\",\"message\":\"Nouvelle base rues 31 générée (${NEW_SHA:0:12}).\",\"priority\":3}" >/dev/null 2>&1 || true
 fi
 
 log "Mise à jour BAN 31 terminée avec succès."

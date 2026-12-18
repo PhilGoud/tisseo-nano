@@ -1,8 +1,8 @@
 (function () {
-  if (window.__tisseoNavHierarchyV4) return;
-  window.__tisseoNavHierarchyV4 = true;
+  if (window.__tousteoNavHierarchyV4) return;
+  window.__tousteoNavHierarchyV4 = true;
 
-  const FLAG_KEY = "tisseo_from_debug_stop_v1";
+  const FLAG_KEY = "tousteo_from_debug_stop_v1";
   const params = new URLSearchParams(location.search);
   const hasStopParam = params.has("stop_id");
   const refUrl = document.referrer ? new URL(document.referrer, location.origin) : null;
@@ -11,14 +11,14 @@
   try {
     if (location.pathname === "/" && hasStopParam && cameFromDebug) {
       sessionStorage.setItem(FLAG_KEY, "1");
-      history.replaceState({ __tisseoNav: true, level: 1, fromDebugStop: true }, "", location.href);
+      history.replaceState({ __tousteoNav: true, level: 1, fromDebugStop: true }, "", location.href);
     } else if (location.pathname === "/" && !hasStopParam) {
       sessionStorage.removeItem(FLAG_KEY);
-      if (!history.state || !history.state.__tisseoNav) {
-        history.replaceState({ __tisseoNav: true, level: 0, tag: "home" }, "", location.href);
+      if (!history.state || !history.state.__tousteoNav) {
+        history.replaceState({ __tousteoNav: true, level: 0, tag: "home" }, "", location.href);
       }
-    } else if (!history.state || !history.state.__tisseoNav) {
-      history.replaceState({ __tisseoNav: true, level: 0, tag: "init" }, "", location.href);
+    } else if (!history.state || !history.state.__tousteoNav) {
+      history.replaceState({ __tousteoNav: true, level: 0, tag: "init" }, "", location.href);
     }
   } catch (e) {}
 
@@ -29,7 +29,7 @@
   function pushLevel(level, tag) {
     if (ignoreNextPop) return;
     try {
-      history.pushState({ __tisseoNav: true, level, tag }, "", location.href);
+      history.pushState({ __tousteoNav: true, level, tag }, "", location.href);
       currentLevel = level;
     } catch (e) {}
   }
@@ -62,7 +62,7 @@
       document.body.classList.remove("stop-active", "panel-open");
       if (location.pathname === "/" && location.search) {
         try {
-          history.replaceState({ __tisseoNav: true, level: 0, tag: "home" }, "", "/");
+          history.replaceState({ __tousteoNav: true, level: 0, tag: "home" }, "", "/");
         } catch (e) {}
       }
     } else if (currentLevel === 1) {
@@ -117,7 +117,7 @@
       return;
     }
 
-    const st = ev.state && ev.state.__tisseoNav ? ev.state : null;
+    const st = ev.state && ev.state.__tousteoNav ? ev.state : null;
     const targetLevel = st ? Math.max(0, Number(st.level || 0)) : Math.max(0, currentLevel - 1);
     ignoreNextPop = true;
     applyLevelUI(targetLevel);

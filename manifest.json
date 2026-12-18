@@ -1,20 +1,20 @@
 {
-  "name": "Tisséo Nano",
-  "short_name": "Tisséo Nano",
+  "name": "Toustéo",
+  "short_name": "Toustéo",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#1b1642",
   "theme_color": "#e63967",
-  "description": "Dashboard Tisséo - Horaires et Info-Trafic en temps réel",
+  "description": "Dashboard Toustéo - Horaires et Info-Trafic en temps réel",
   "icons": [
     {
-      "src": "/logo.png",
+      "src": "/logo.webp",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/logo.png",
+      "src": "/logo.webp",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"

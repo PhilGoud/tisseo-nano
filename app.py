@@ -47,7 +47,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TMP_DIR, exist_ok=True)
 
 CACHE_FILE = os.path.join(TMP_DIR, "gtfs_cache.json")
-DB_FILE = os.path.join(TMP_DIR, "tisseo.db")
+DB_FILE = os.path.join(TMP_DIR, "tousteo.db")
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
 
@@ -827,9 +827,9 @@ _STREETS_CACHE = {}
 _STREETS_CACHE_TTL_SEC = 60.0
 _STREETS_SYNC_LOCK = threading.Lock()
 _STREETS_SYNCED_SIG = None
-BAN_FILTER_VERSION = "tisseo_commune_tbl_v4"
+BAN_FILTER_VERSION = "tousteo_commune_tbl_v4"
 
-TISSEO_FALLBACK_BBOX = (43.35, 43.84, 1.12, 1.68)
+TOUSTEO_FALLBACK_BBOX = (43.35, 43.84, 1.12, 1.68)
 
 
 def _norm_commune_key(name):
@@ -844,17 +844,17 @@ _COMMUNE_STOPS_MEM = {"loaded_at": 0.0, "communes": set(), "counts": {}}
 def _ensure_commune_stops_table(conn):
     c = conn.cursor()
     c.execute("""
-        CREATE TABLE IF NOT EXISTS tisseo_commune_stops (
+        CREATE TABLE IF NOT EXISTS commune_stops (
             commune_key TEXT PRIMARY KEY,
             commune_label TEXT NOT NULL,
             stops_count INTEGER NOT NULL DEFAULT 0
         )
     """)
-    c.execute("CREATE INDEX IF NOT EXISTS idx_tisseo_commune_stops_cnt ON tisseo_commune_stops(stops_count)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_commune_stops_cnt ON commune_stops(stops_count)")
     conn.commit()
 
 
-def rebuild_tisseo_commune_stops(conn=None):
+def rebuild_commune_stops(conn=None):
     counts_by_key = {}
     label_by_key = {}
 
@@ -912,10 +912,10 @@ def rebuild_tisseo_commune_stops(conn=None):
     def _write(c_obj):
         _ensure_commune_stops_table(c_obj._conn if hasattr(c_obj, "_conn") else conn)
         cur = c_obj.cursor()
-        cur.execute("DELETE FROM tisseo_commune_stops")
+        cur.execute("DELETE FROM commune_stops")
         if rows_to_save:
             cur.executemany(
-                "INSERT INTO tisseo_commune_stops (commune_key, commune_label, stops_count) VALUES (?, ?, ?)",
+                "INSERT INTO commune_stops (commune_key, commune_label, stops_count) VALUES (?, ?, ?)",
                 rows_to_save,
             )
         c_obj.commit()
@@ -927,7 +927,7 @@ def rebuild_tisseo_commune_stops(conn=None):
             with _open_db_conn(timeout=15.0) as w_conn:
                 _write(w_conn)
     except Exception as e:
-        logger.warning(f"[communes/db] Mise à jour tisseo_commune_stops ignorée: {e}")
+        logger.warning(f"[communes/db] Mise à jour commune_stops ignorée: {e}")
 
     _COMMUNE_STOPS_MEM["loaded_at"] = time.monotonic()
     _COMMUNE_STOPS_MEM["communes"] = set(counts_by_key.keys())
@@ -935,14 +935,14 @@ def rebuild_tisseo_commune_stops(conn=None):
     return counts_by_key
 
 
-def _get_tisseo_served_scope(conn=None):
+def _get_tousteo_served_scope(conn=None):
     now_m = time.monotonic()
     if _COMMUNE_STOPS_MEM["counts"] and (now_m - _COMMUNE_STOPS_MEM["loaded_at"]) < 600.0:
         return _COMMUNE_STOPS_MEM
 
     counts = {}
     try:
-        rows = query_db("SELECT commune_key, stops_count FROM tisseo_commune_stops")
+        rows = query_db("SELECT commune_key, stops_count FROM commune_stops")
         for r in rows or []:
             d = dict(r) if not isinstance(r, dict) else r
             ck = (d.get("commune_key") or "").strip()
@@ -952,7 +952,7 @@ def _get_tisseo_served_scope(conn=None):
         counts = {}
 
     if not counts:
-        counts = rebuild_tisseo_commune_stops(conn=conn)
+        counts = rebuild_commune_stops(conn=conn)
     else:
         _COMMUNE_STOPS_MEM["loaded_at"] = now_m
         _COMMUNE_STOPS_MEM["communes"] = set(counts.keys())
@@ -965,7 +965,7 @@ def _commune_stops_count(commune_name):
     ck = _norm_commune_key(commune_name)
     if not ck:
         return 0
-    scope = _get_tisseo_served_scope()
+    scope = _get_tousteo_served_scope()
     return int(scope["counts"].get(ck, 0))
 
 
@@ -1050,7 +1050,7 @@ def _get_streets_mem_rows():
             street_name ASC
     """) or []
 
-    scope = _get_tisseo_served_scope()
+    scope = _get_tousteo_served_scope()
     counts_map = scope["counts"]
     built = []
     for r in rows:
@@ -1151,7 +1151,7 @@ def sync_streets_31_to_db(force=False):
         return 0
 
     _COMMUNE_STOPS_MEM["loaded_at"] = 0.0
-    scope = _get_tisseo_served_scope()
+    scope = _get_tousteo_served_scope()
     served_communes = scope["communes"]
     stop_counts = scope["counts"]
 
@@ -1183,7 +1183,7 @@ def sync_streets_31_to_db(force=False):
 
             rows_to_insert = []
             skipped_out_of_network = 0
-            min_lat, max_lat, min_lon, max_lon = TISSEO_FALLBACK_BBOX
+            min_lat, max_lat, min_lon, max_lon = TOUSTEO_FALLBACK_BBOX
 
             with open(csv_path, mode="r", encoding="utf-8-sig", newline="") as f:
                 reader = csv.DictReader(f)
@@ -1252,8 +1252,8 @@ def sync_streets_31_to_db(force=False):
         _STREETS_CACHE.clear()
         _invalidate_streets_mem_index()
         logger.info(
-            f"[ban/db] {len(rows_to_insert)} rues Tisséo importées dans ban_streets_31 "
-            f"({skipped_out_of_network} hors communes Tisséo ignorées, {len(served_communes)} communes desservies)."
+            f"[ban/db] {len(rows_to_insert)} rues Toustéo importées dans ban_streets_31 "
+            f"({skipped_out_of_network} hors communes Toustéo ignorées, {len(served_communes)} communes desservies)."
         )
         return len(rows_to_insert)
 
@@ -1323,7 +1323,7 @@ def _load_static_data_inner():
                     """, stops_data)
                 conn.commit()
                 logger.info("✔ Ingestion des stops terminée !")
-                rebuild_tisseo_commune_stops(conn)
+                rebuild_commune_stops(conn)
             except Exception as e:
                 logger.error(f"Erreur lors de l'ingestion de stops.txt : {e}")
 
@@ -1407,7 +1407,7 @@ def _load_static_data_inner():
         except Exception as e:
             logger.warning(f"[startup] Pré-chauffage index recherche mémoire ignoré: {e}")
 
-    threading.Thread(target=_bg_warmup_search_indexes, name="tisseo-search-idx-warmup", daemon=True).start()
+    threading.Thread(target=_bg_warmup_search_indexes, name="tousteo-search-idx-warmup", daemon=True).start()
 
 def _parse_gtfs_rt_payload(conn, data):
     c = conn.cursor()
@@ -2806,7 +2806,18 @@ def serve_sw_js():
 def serve_logo_png():
     if os.path.exists("/app/logo.png"):
         return send_from_directory("/app", "logo.png", mimetype="image/png")
+    gen_png = "/app_tmp/logo_fallback.png"
     if os.path.exists("/app/logo.webp"):
+        if not os.path.exists(gen_png):
+            try:
+                from PIL import Image
+                os.makedirs(os.path.dirname(gen_png), exist_ok=True)
+                with Image.open("/app/logo.webp") as im:
+                    im.convert("RGBA").save(gen_png, format="PNG")
+            except Exception:
+                gen_png = ""
+        if gen_png and os.path.exists(gen_png):
+            return send_from_directory("/app_tmp", "logo_fallback.png", mimetype="image/png")
         return send_from_directory("/app", "logo.webp", mimetype="image/webp")
     return ("Not Found", 404)
 
@@ -2914,20 +2925,62 @@ _STOP_SCHED_TTL_SEC = 15.0
 
 
 
-def _encode_bounded_next_theo_header(theo_list, max_encoded_len=2400):
+def _compact_theo_item(item):
+    if not isinstance(item, dict):
+        return item
+    d = str(item.get("dir") or "").strip()
+    if len(d) > 24:
+        d = d[:23].rstrip() + "…"
+    out = {
+        "r": str(item.get("route_name") or "").strip(),
+        "c": str(item.get("route_color") or "e36c0a").lstrip("#"),
+        "t": str(item.get("route_text_color") or "ffffff").lstrip("#"),
+        "h": str(item.get("time_hm") or "").strip(),
+    }
+    if item.get("delayed"):
+        out["dl"] = 1
+    if item.get("next_day"):
+        out["nd"] = 1
+    if d:
+        out["d"] = d
+    return out
+
+
+def _encode_bounded_next_theo_header(theo_list, max_encoded_len=2400, deprioritize_routes=None):
     if not theo_list:
         return None
+    # Priorise d'abord les lignes non-RT / hors next_day, puis l'ordre d'origine pour garder les lignes manquantes
+    deprio = {str(r).strip().upper() for r in (deprioritize_routes or ()) if str(r).strip()}
+    ordered = sorted(
+        list(theo_list),
+        key=lambda x: (
+            1 if (isinstance(x, dict) and str(x.get("route_name") or "").strip().upper() in deprio) else 0,
+            1 if (isinstance(x, dict) and x.get("next_day")) else 0,
+            0 if (isinstance(x, dict) and not x.get("delayed")) else 1,
+            str((isinstance(x, dict) and x.get("time_hm")) or "99:99"),
+            str((isinstance(x, dict) and x.get("route_name")) or ""),
+        ),
+    )
     kept = []
-    for item in theo_list:
-        candidate = kept + [item]
+    for item in ordered:
+        compact = _compact_theo_item(item)
+        candidate = kept + [compact]
         encoded = _url_quote(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")))
         if len(encoded) > max_encoded_len:
+            # Tente une version sans direction si le budget est presque plein
+            if compact.get("d"):
+                compact_no_dir = dict(compact)
+                compact_no_dir.pop("d", None)
+                candidate_no_dir = kept + [compact_no_dir]
+                encoded_no_dir = _url_quote(json.dumps(candidate_no_dir, ensure_ascii=False, separators=(",", ":")))
+                if len(encoded_no_dir) <= max_encoded_len:
+                    kept = candidate_no_dir
+                    continue
             break
         kept = candidate
     if not kept:
         return None
     return _url_quote(json.dumps(kept, ensure_ascii=False, separators=(",", ":")))
-
 
 def _compute_next_theoretical_by_route(grp_ids):
     if not grp_ids:
@@ -2954,16 +3007,40 @@ def _compute_next_theoretical_by_route(grp_ids):
     if not route_rows:
         return []
 
-    rids = [r["route_id"] for r in route_rows if r.get("route_id")]
+    route_meta = {}
+    rids = []
+    for r in route_rows:
+        rid = r.get("route_id")
+        rname = str(r.get("route_name") or "").strip()
+        if not rid or not rname:
+            continue
+        if rid not in route_meta:
+            rids.append(rid)
+        route_meta[rid] = {
+            "route_name": rname,
+            "route_color": str(r.get("route_color") or "e36c0a").lstrip("#"),
+            "route_text_color": str(r.get("route_text_color") or "ffffff").lstrip("#"),
+        }
     if not rids:
         return []
-    rph = ",".join("?" for _ in rids)
 
-    # 1. Priorité temps réel (stops + trips) : heure estimée = arrival_time + delay
-    rt_next = {}
+    rph = ",".join("?" for _ in rids)
+    has_clean_hs = "_clean_headsign" in globals()
+
+    def _norm_dir(raw_val, rname):
+        s = str(raw_val or "").strip()
+        if not s:
+            return ""
+        if has_clean_hs:
+            s = _clean_headsign(s, rname) or s
+        return s[:48]
+
+    # 1. Temps réel : premier passage à venir par (route_id, direction_norm)
+    rt_by_route_dir = {}
     try:
         rt_rows = query_db(f"""
             SELECT t.route_id,
+                   COALESCE(t.last_stop_name, '') AS last_stop_name,
                    s.arrival_time,
                    COALESCE(s.delay, 0) AS delay,
                    (s.arrival_time + COALESCE(s.delay, 0)) AS est_ts
@@ -2976,104 +3053,132 @@ def _compute_next_theoretical_by_route(grp_ids):
             ORDER BY est_ts ASC
         """, tuple(grp_ids) + tuple(rids) + (now_ts,))
         for row in (rt_rows or []):
-            rid = row["route_id"]
-            if not rid or rid in rt_next:
+            rid = row.get("route_id")
+            if rid not in route_meta:
                 continue
-            est_ts = int(row["est_ts"] or 0)
-            delay_sec = int(row["delay"] or 0)
+            rname = route_meta[rid]["route_name"]
+            d_label = _norm_dir(row.get("last_stop_name"), rname)
+            d_key = d_label.lower()
+            key = (rid, d_key)
+            if key in rt_by_route_dir:
+                continue
+            est_ts = int(row.get("est_ts") or 0)
             if est_ts <= 0:
                 continue
+            delay_sec = int(row.get("delay") or 0)
             lt_est = time.localtime(est_ts)
             is_next_day = (lt_est.tm_year, lt_est.tm_mon, lt_est.tm_mday) != today_ymd
-            rt_next[rid] = {
+            rt_by_route_dir[key] = {
+                "route_name": rname,
+                "route_color": route_meta[rid]["route_color"],
+                "route_text_color": route_meta[rid]["route_text_color"],
                 "time_hm": f"{lt_est.tm_hour:02d}:{lt_est.tm_min:02d}",
                 "delayed": bool(round(delay_sec / 60.0) >= 1),
                 "next_day": is_next_day,
-                "rt": True,
+                "dir": d_label,
+                "_sort_ts": est_ts,
+                "_is_rt": True,
             }
     except Exception:
-        rt_next = {}
+        rt_by_route_dir = {}
 
-    # 2. Fallback théorique (gtfs_stop_times + gtfs_trips) si pas de temps réel pour la ligne
-    later_min = {}
-    earliest_min = {}
-    missing_rids = [rid for rid in rids if rid not in rt_next]
-    if missing_rids:
-        mrph = ",".join("?" for _ in missing_rids)
-        try:
-            st_rows = query_db(f"""
-                SELECT gt.route_id,
-                       MIN(COALESCE(gst.arrival_sec, gst.departure_sec)) AS min_all,
-                       MIN(CASE WHEN COALESCE(gst.arrival_sec, gst.departure_sec) >= ?
-                                THEN COALESCE(gst.arrival_sec, gst.departure_sec) END) AS min_later
-                FROM gtfs_stop_times gst
-                JOIN gtfs_trips gt ON gst.trip_id = gt.trip_id
-                WHERE gst.stop_id IN ({ph})
-                  AND gt.route_id IN ({mrph})
-                  AND COALESCE(gst.arrival_sec, gst.departure_sec) IS NOT NULL
-                GROUP BY gt.route_id
-            """, (now_sec,) + tuple(grp_ids) + tuple(missing_rids))
-        except Exception:
-            st_rows = []
-
+    # 2. Théorique GTFS : prochain passage par (route_id, direction_norm)
+    theo_later = {}
+    theo_earliest = {}
+    try:
+        st_rows = query_db(f"""
+            SELECT gt.route_id,
+                   COALESCE(gt.trip_headsign, '') AS trip_headsign,
+                   COALESCE(gst.arrival_sec, gst.departure_sec) AS sec_val
+            FROM gtfs_stop_times gst
+            JOIN gtfs_trips gt ON gst.trip_id = gt.trip_id
+            WHERE gst.stop_id IN ({ph})
+              AND gt.route_id IN ({rph})
+              AND COALESCE(gst.arrival_sec, gst.departure_sec) IS NOT NULL
+        """, tuple(grp_ids) + tuple(rids))
         for row in (st_rows or []):
-            rid = row["route_id"]
-            if rid is None:
+            rid = row.get("route_id")
+            sec_val = row.get("sec_val")
+            if rid not in route_meta or sec_val is None:
                 continue
-            if row["min_all"] is not None:
-                earliest_min[rid] = int(row["min_all"])
-            if row["min_later"] is not None:
-                later_min[rid] = int(row["min_later"])
+            rname = route_meta[rid]["route_name"]
+            sec_i = int(sec_val)
+            d_label = _norm_dir(row.get("trip_headsign"), rname)
+            key = (rid, d_label.lower())
+            if key not in theo_earliest or sec_i < theo_earliest[key][0]:
+                theo_earliest[key] = (sec_i, d_label)
+            if sec_i >= now_sec and (key not in theo_later or sec_i < theo_later[key][0]):
+                theo_later[key] = (sec_i, d_label)
+    except Exception:
+        theo_later = {}
+        theo_earliest = {}
 
-    out = []
+    by_route_entries = {rid: [] for rid in rids}
     seen_route_names = set()
-    for r in route_rows:
-        rid = r["route_id"]
-        rname = str(r.get("route_name") or "").strip()
-        if not rname:
-            continue
-        rname_key = rname.upper()
+    for rid in rids:
+        rmeta = route_meta[rid]
+        rname_key = rmeta["route_name"].upper()
         if rname_key in seen_route_names:
             continue
-        rcolor = str(r.get("route_color") or "e36c0a").lstrip("#")
-        rfg = str(r.get("route_text_color") or "ffffff").lstrip("#")
-
-        if rid in rt_next:
-            info = rt_next[rid]
-            seen_route_names.add(rname_key)
-            out.append({
-                "route_name": rname,
-                "route_color": rcolor,
-                "route_text_color": rfg,
-                "time_hm": info["time_hm"],
-                "delayed": info["delayed"],
-                "next_day": info["next_day"],
-            })
-            continue
-
-        next_day = False
-        chosen = later_min.get(rid)
-        if chosen is None:
-            chosen = earliest_min.get(rid)
-            next_day = chosen is not None
-        if chosen is None:
-            continue
-        norm_sec = int(chosen) % 86400
-        hh = (norm_sec // 3600) % 24
-        mm = (norm_sec % 3600) // 60
         seen_route_names.add(rname_key)
-        out.append({
-            "route_name": rname,
-            "route_color": rcolor,
-            "route_text_color": rfg,
-            "time_hm": f"{hh:02d}:{mm:02d}",
-            "delayed": False,
-            "next_day": next_day,
-        })
 
-    out.sort(key=lambda x: (1 if x.get("next_day") else 0, x.get("time_hm") or "99:99", x.get("route_name") or ""))
+        rt_keys = [k for k in rt_by_route_dir.keys() if k[0] == rid]
+        if rt_keys:
+            for k in rt_keys:
+                by_route_entries[rid].append(rt_by_route_dir[k])
+            continue
+
+        all_keys = set(k for k in theo_later.keys() if k[0] == rid) | set(k for k in theo_earliest.keys() if k[0] == rid)
+        for k in all_keys:
+            next_day = False
+            if k in theo_later:
+                sec_i, d_label = theo_later[k]
+            else:
+                sec_i, d_label = theo_earliest[k]
+                next_day = True
+            norm_sec = int(sec_i) % 86400
+            hh = (norm_sec // 3600) % 24
+            mm = (norm_sec % 3600) // 60
+            by_route_entries[rid].append({
+                "route_name": rmeta["route_name"],
+                "route_color": rmeta["route_color"],
+                "route_text_color": rmeta["route_text_color"],
+                "time_hm": f"{hh:02d}:{mm:02d}",
+                "delayed": False,
+                "next_day": next_day,
+                "dir": d_label,
+                "_sort_ts": (86400 if next_day else 0) + norm_sec,
+                "_is_rt": False,
+            })
+
+    out = []
+    for rid, entries in by_route_entries.items():
+        if not entries:
+            continue
+        entries.sort(key=lambda x: (1 if x.get("next_day") else 0, x.get("_sort_ts", 0), x.get("dir") or ""))
+        # Garde jusqu'à 2 directions distinctes par ligne pour préserver la taille du header
+        picked = []
+        seen_dirs = set()
+        for e in entries:
+            dk = (e.get("dir") or "").strip().lower()
+            if dk in seen_dirs and len(entries) > 1:
+                continue
+            seen_dirs.add(dk)
+            picked.append({
+                "route_name": e["route_name"],
+                "route_color": e["route_color"],
+                "route_text_color": e["route_text_color"],
+                "time_hm": e["time_hm"],
+                "delayed": e["delayed"],
+                "next_day": e["next_day"],
+                "dir": e["dir"],
+            })
+            if len(picked) >= 2:
+                break
+        out.extend(picked)
+
+    out.sort(key=lambda x: (1 if x.get("next_day") else 0, x.get("time_hm") or "99:99", x.get("route_name") or "", x.get("dir") or ""))
     return out
-
 
 @app.route("/api/stop_schedules/<path:stop_id>")
 def api_stop_schedules(stop_id):
@@ -3211,7 +3316,7 @@ def api_stop_schedules(stop_id):
     next_theo_list = _compute_next_theoretical_by_route(grp_ids)
     resp = jsonify(final_items)
     resp.headers["X-Data-Updated-At"] = str(now_ts)
-    _bounded_theo_hdr = _encode_bounded_next_theo_header(next_theo_list)
+    _bounded_theo_hdr = _encode_bounded_next_theo_header(next_theo_list, deprioritize_routes=rt_route_names)
     if _bounded_theo_hdr:
         resp.headers["X-Next-Theoretical"] = _bounded_theo_hdr
 
@@ -3243,6 +3348,286 @@ def api_stop_schedules(stop_id):
         time.monotonic(),
         (final_items, resp.headers.get("X-Stop-Commune"), resp.headers.get("X-Stop-Quais"), _bounded_theo_hdr),
     )
+    return resp
+
+
+def _norm_board_dir_key(raw_val, route_name=""):
+    s = str(raw_val or "").strip()
+    if not s:
+        return ""
+    if "_clean_headsign" in globals():
+        s = _clean_headsign(s, route_name) or s
+    s = remove_accents(s)
+    s = re.sub(r"^(direction|dir|vers|terminus)\s*[:\-–—]?\s*", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _parse_board_lines_param(lines_raw):
+    out = {}
+    for tok in str(lines_raw or "").split(","):
+        t = tok.strip()
+        if not t:
+            continue
+        if ":" in t:
+            r_part, d_part = t.split(":", 1)
+            rk = r_part.strip().upper()
+            if rk:
+                out[rk] = d_part.strip() or "all"
+        else:
+            out[t.upper()] = "all"
+    return out
+
+
+@app.route("/api/stop_board/<path:stop_id>")
+def api_stop_board(stop_id):
+    now_ts = int(time.time())
+    horizon_ts = now_ts + 90 * 60
+    quai_mode = (request.args.get("quai") or "all").strip().lower()
+    if quai_mode not in ("all", "q0", "q1"):
+        quai_mode = "all"
+    lines_map = _parse_board_lines_param(request.args.get("lines") or "")
+    try:
+        limit = max(1, min(120, int(request.args.get("limit") or 60)))
+    except ValueError:
+        limit = 60
+
+    grp_ids = list(_resolve_stop_group_ids(stop_id) or [stop_id])
+    if stop_id not in grp_ids:
+        grp_ids.append(stop_id)
+    placeholders = ",".join("?" for _ in grp_ids)
+
+    commune = ""
+    try:
+        comm_row = query_db(
+            f"SELECT commune FROM stops_info WHERE stop_id IN ({placeholders}) AND commune IS NOT NULL AND TRIM(commune) != '' LIMIT 1",
+            tuple(grp_ids),
+            one=True,
+        )
+        if comm_row and comm_row.get("commune"):
+            commune = str(comm_row["commune"]).strip()
+    except Exception:
+        pass
+
+    quais = []
+    try:
+        q_rows = query_db(
+            f"SELECT stop_id FROM stops_info WHERE stop_id IN ({placeholders}) AND location_type != '1' ORDER BY stop_id ASC",
+            tuple(grp_ids),
+        )
+        q_ids = [qr["stop_id"] for qr in (q_rows or []) if qr.get("stop_id")]
+        if len(q_ids) == 2:
+            quais = q_ids
+    except Exception:
+        pass
+
+    active_quai_stop_id = None
+    if len(quais) == 2:
+        if quai_mode == "q0":
+            active_quai_stop_id = quais[0]
+        elif quai_mode == "q1":
+            active_quai_stop_id = quais[1]
+
+    routes_out = []
+    dir_labels_by_route = defaultdict(dict)
+    try:
+        r_rows = query_db(f"""
+            SELECT DISTINCT r.route_id, r.route_short_name, r.route_long_name,
+                   COALESCE(r.route_color, 'e36c0a') AS route_color,
+                   COALESCE(r.route_text_color, 'ffffff') AS route_text_color,
+                   r.route_type
+            FROM stop_routes sr
+            JOIN routes_info r ON sr.route_id = r.route_id
+            WHERE sr.stop_id IN ({placeholders})
+            ORDER BY r.route_type ASC, r.route_short_name ASC
+        """, tuple(grp_ids))
+        rids = [r["route_id"] for r in (r_rows or []) if r.get("route_id")]
+        dirs_by_rid = defaultdict(list)
+        if rids:
+            rph = ",".join("?" for _ in rids)
+            d_rows = query_db(f"""
+                SELECT route_id, dir_key, headsign, SUM(trip_count) AS cnt
+                FROM stop_route_directions
+                WHERE stop_id IN ({placeholders}) AND route_id IN ({rph})
+                GROUP BY route_id, dir_key, headsign
+                ORDER BY route_id ASC, cnt DESC
+            """, tuple(grp_ids) + tuple(rids))
+            for dr in (d_rows or []):
+                rid = dr.get("route_id")
+                dk = str(dr.get("dir_key") or "").strip()
+                hs = str(dr.get("headsign") or "").strip()
+                if rid and hs and len(dirs_by_rid[rid]) < 2:
+                    dirs_by_rid[rid].append({"dir_key": dk, "label": hs})
+        for r in (r_rows or []):
+            d = dict(r)
+            d_list = dirs_by_rid.get(d["route_id"], [])
+            d["directions"] = d_list
+            routes_out.append(d)
+            r_up = str(d.get("route_short_name") or "").strip().upper()
+            if r_up:
+                for dl in d_list:
+                    dir_labels_by_route[r_up][str(dl["dir_key"])] = _norm_board_dir_key(dl["label"], r_up)
+    except Exception:
+        pass
+
+    # Réutiliser la logique live/métro de api_stop_schedules via requête ciblée
+    live_items = []
+    rt_route_names = set()
+    try:
+        rows = query_db(f"""
+            SELECT s.trip_id, s.stop_sequence, s.stop_id,
+                   COALESCE(si.stop_name, 'Arrêt ' || REPLACE(s.stop_id, 'stop_point:', '')) AS stop_name,
+                   s.arrival_time, COALESCE(s.delay, 0) AS delay, t.route_id,
+                   COALESCE(t.vehicle_id, '') AS vehicle_id,
+                   COALESCE(t.last_stop_name, 'Terminus') AS last_stop_name,
+                   COALESCE(t.direction_id, '') AS direction_id,
+                   COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) AS route_name,
+                   COALESCE(r.route_color, 'e36c0a') AS route_color,
+                   COALESCE(r.route_text_color, 'ffffff') AS route_text_color
+            FROM stops s
+            JOIN trips t ON s.trip_id = t.trip_id
+            LEFT JOIN routes_info r ON t.route_id = r.route_id
+            LEFT JOIN stops_info si ON s.stop_id = si.stop_id
+            WHERE s.stop_id IN ({placeholders})
+              AND s.arrival_time > 0
+              AND (s.arrival_time + COALESCE(s.delay, 0)) BETWEEN ? AND ?
+            ORDER BY (s.arrival_time + COALESCE(s.delay, 0)) ASC, s.stop_sequence ASC
+            LIMIT 120
+        """, (*grp_ids, now_ts, horizon_ts))
+        seen_trips, seen_exact, seen_vehicles = set(), set(), set()
+        for r in (rows or []):
+            d = dict(r)
+            tid = str(d.get("trip_id") or "").strip()
+            if tid:
+                if tid in seen_trips:
+                    continue
+                seen_trips.add(tid)
+            veh = str(d.pop("vehicle_id", "") or "").strip()
+            real_ts = int(d.get("arrival_time") or 0) + int(d.get("delay") or 0)
+            if veh and veh.lower() != "inconnu":
+                vk = (veh, d.get("route_id"), d.get("direction_id"), real_ts // 60)
+                if vk in seen_vehicles:
+                    continue
+                seen_vehicles.add(vk)
+            ek = (d.get("route_name"), d.get("direction_id"), d.get("last_stop_name"), int(d.get("arrival_time") or 0), int(d.get("delay") or 0))
+            if ek in seen_exact:
+                continue
+            seen_exact.add(ek)
+            d["is_realtime"] = True
+            d["source"] = "gtfs_rt"
+            if d.get("route_name"):
+                rt_route_names.add(str(d["route_name"]).strip().upper())
+            live_items.append(d)
+    except Exception:
+        pass
+
+    try:
+        m_rows = query_db(f"""
+            SELECT trip_id, stop_sequence, stop_id,
+                   COALESCE(stop_name, 'Arrêt ' || REPLACE(stop_id, 'stop_point:', '')) AS stop_name,
+                   arrival_time, 0 AS delay, route_id,
+                   COALESCE(last_stop_name, 'Terminus') AS last_stop_name,
+                   COALESCE(direction_id, '') AS direction_id,
+                   COALESCE(route_name, REPLACE(route_id, 'line:', '')) AS route_name,
+                   COALESCE(route_color, 'e36c0a') AS route_color,
+                   COALESCE(route_text_color, 'ffffff') AS route_text_color
+            FROM metro_schedule
+            WHERE stop_id IN ({placeholders})
+              AND arrival_time BETWEEN ? AND ?
+            ORDER BY arrival_time ASC
+            LIMIT 60
+        """, (*grp_ids, now_ts, horizon_ts))
+        seen_m, seen_mt = set(), set()
+        for r in (m_rows or []):
+            d = dict(r)
+            rn_up = str(d.get("route_name") or "").strip().upper()
+            if rn_up and rn_up in rt_route_names:
+                continue
+            mtid = str(d.get("trip_id") or "").strip()
+            if mtid:
+                if mtid in seen_mt:
+                    continue
+                seen_mt.add(mtid)
+            mk = (d.get("route_name"), d.get("last_stop_name"), int(d.get("arrival_time") or 0) // 60)
+            if mk in seen_m:
+                continue
+            seen_m.add(mk)
+            d["is_realtime"] = False
+            d["source"] = "metro_schedule"
+            live_items.append(d)
+    except Exception:
+        pass
+
+    live_items.sort(key=lambda x: (x.get("arrival_time") or 0) + (x.get("delay") or 0))
+
+    def _matches_filter(item):
+        if active_quai_stop_id and str(item.get("stop_id") or "").strip() != active_quai_stop_id:
+            return False
+        if not lines_map:
+            return True
+        rn = str(item.get("route_name") or "").strip().upper()
+        mode = lines_map.get(rn)
+        if not mode:
+            return False
+        if mode == "all":
+            return True
+        row_dir = str(item.get("direction_id") or "").strip()
+        row_dest_norm = _norm_board_dir_key(item.get("last_stop_name"), rn)
+        target_norm = dir_labels_by_route.get(rn, {}).get(mode) or _norm_board_dir_key(mode, rn)
+        if row_dir:
+            return row_dir == mode or (target_norm and row_dest_norm == target_norm)
+        return bool(target_norm and target_norm in row_dest_norm)
+
+    filtered_live = [it for it in live_items if _matches_filter(it)][:limit]
+
+    theo_all = _compute_next_theoretical_by_route(grp_ids)
+    present_by_line = defaultdict(set)
+    for it in filtered_live:
+        rn = str(it.get("route_name") or "").strip().upper()
+        if rn:
+            dk = _norm_board_dir_key(it.get("last_stop_name"), rn)
+            if dk:
+                present_by_line[rn].add(dk)
+
+    missing_theo = []
+    for th in theo_all:
+        rn = str(th.get("route_name") or "").strip().upper()
+        if not rn or not th.get("time_hm"):
+            continue
+        th_dir_norm = _norm_board_dir_key(th.get("dir"), rn)
+        if lines_map:
+            mode = lines_map.get(rn)
+            if not mode:
+                continue
+            if mode != "all":
+                target_norm = dir_labels_by_route.get(rn, {}).get(mode) or _norm_board_dir_key(mode, rn)
+                if target_norm and th_dir_norm != target_norm:
+                    continue
+        if rn not in present_by_line:
+            missing_theo.append(th)
+        elif th_dir_norm and th_dir_norm not in present_by_line[rn]:
+            missing_theo.append(th)
+
+    payload = {
+        "ok": True,
+        "stop_id": stop_id,
+        "group_ids": grp_ids,
+        "commune": commune,
+        "quais": quais,
+        "active_quai": quai_mode,
+        "filters_applied": lines_map,
+        "updated_at": now_ts,
+        "routes": routes_out,
+        "schedules": filtered_live,
+        "live_total_before_filter": len(live_items),
+        "theoretical_next": theo_all,
+        "missing_theoretical": missing_theo,
+    }
+    resp = jsonify(payload)
+    resp.headers["X-Data-Updated-At"] = str(now_ts)
+    if commune:
+        resp.headers["X-Stop-Commune"] = _url_quote(commune)
+    if len(quais) == 2:
+        resp.headers["X-Stop-Quais"] = _url_quote(json.dumps(quais))
     return resp
 
 _SEARCH_STOPS_CACHE = {}
@@ -3283,7 +3668,7 @@ def api_search_streets():
         rows = []
 
     query_is_road_type_only = bool(q_words) and all(w in _ROAD_TYPE_WORDS for w in q_words)
-    scope = _get_tisseo_served_scope()
+    scope = _get_tousteo_served_scope()
     counts_map = scope["counts"]
 
     scored = []
@@ -3534,7 +3919,7 @@ def api_search():
         return resp
 
     q_words = [t for t in q_norm.split(" ") if t]
-    scope = _get_tisseo_served_scope()
+    scope = _get_tousteo_served_scope()
     counts_map = scope["counts"]
     ranked = []
 
@@ -4089,7 +4474,7 @@ def api_feedback():
     if not message_text:
         return jsonify({"ok": False, "error": "Message vide"}), 400
 
-    title = "Tisséo Nano — Suggestion / Retour"
+    title = "Toustéo — Suggestion / Retour"
     body = message_text[:2000]
     if contact_text:
         body += f"\n\n--- Contact facultatif ---\n{contact_text[:300]}"
@@ -4166,7 +4551,7 @@ def _apply_boot_asset_tag(text: str) -> str:
         return text
     tag = _current_asset_tag()
     text = re.sub(r"(\?v=)v?[0-9A-Za-z_.-]+", rf"\g<1>{tag}", text)
-    text = re.sub(r"(tisseo-)v[0-9A-Za-z_.-]+", rf"\g<1>{tag}", text)
+    text = re.sub(r"(tousteo-)v[0-9A-Za-z_.-]+", rf"\g<1>{tag}", text)
     return text
 
 MINIFIED_ASSET_CACHE = {}
@@ -4556,30 +4941,30 @@ def api_debug_check():
     elif raw_line and not matched_routes and trips_line == 0 and rt["trip_updates_for_line"] == 0:
         status = "appli_ligne"
         title = "Ligne non reconnue"
-        summary = "Aucune ligne Tisséo ne correspond à cette saisie. Vérifiez le numéro ou la lettre de la ligne (ex. : L2, 25, T1)."
+        summary = "Aucune ligne Toustéo ne correspond à cette saisie. Vérifiez le numéro ou la lettre de la ligne (ex. : L2, 25, T1)."
     elif raw_stop and raw_line and (fut > 0 or nb_direct_fut > 0):
         status = "ok_donnees"
         title = "Des prochains passages sont bien disponibles"
         if fut == nb_direct_fut:
-            summary = f"{fut} bus à venir affiché(s) dans l'application, parfaitement aligné(s) avec le suivi GPS en direct de Tisséo."
+            summary = f"{fut} bus à venir affiché(s) dans l'application, parfaitement aligné(s) avec le suivi GPS en direct de Toustéo."
         elif fut == 0 and nb_direct_fut > 0:
-            summary = f"Tisséo vient tout juste d'annoncer {nb_direct_fut} bus en approche. Il apparaîtra dans l'application d'ici quelques instants (mise à jour automatique toutes les 5 minutes)."
+            summary = f"Toustéo vient tout juste d'annoncer {nb_direct_fut} bus en approche. Il apparaîtra dans l'application d'ici quelques instants (mise à jour automatique toutes les 5 minutes)."
         else:
             age_txt = f" (dernière synchronisation il y a {cache_age_sec}s)" if cache_age_sec is not None else ""
-            summary = f"{fut} bus à venir affiché(s) dans l'application{age_txt} et {nb_direct_fut} annoncé(s) en direct par Tisséo. Le léger décalage est normal entre deux mises à jour automatiques (toutes les 5 minutes)."
+            summary = f"{fut} bus à venir affiché(s) dans l'application{age_txt} et {nb_direct_fut} annoncé(s) en direct par Toustéo. Le léger décalage est normal entre deux mises à jour automatiques (toutes les 5 minutes)."
     elif raw_stop and raw_line and theo.get("unique_upcoming_count", 0) > 0 and nb_direct_fut == 0:
-        status = "tisseo_rt"
-        title = "Aucun suivi GPS transmis par Tisséo pour le moment"
-        summary = "La fiche horaire mentionne des passages possibles (" + ", ".join(theo.get("next_times") or []) + ", selon le jour de la semaine), mais Tisséo ne diffuse actuellement aucune position temps réel pour cet arrêt. L'application n'affiche que les bus réellement confirmés en direct."
+        status = "tousteo_rt"
+        title = "Aucun suivi GPS transmis par Toustéo pour le moment"
+        summary = "La fiche horaire mentionne des passages possibles (" + ", ".join(theo.get("next_times") or []) + ", selon le jour de la semaine), mais Toustéo ne diffuse actuellement aucune position temps réel pour cet arrêt. L'application n'affiche que les bus réellement confirmés en direct."
     elif raw_stop and raw_line and (trips_line > 0 or rt["trip_updates_for_line"] > 0):
-        status = "tisseo_ou_quai"
+        status = "tousteo_ou_quai"
         title = "La ligne circule, mais aucun passage n'est annoncé à cet arrêt"
         summary = "Des véhicules roulent actuellement sur cette ligne, mais aucun n'est prévu à cet arrêt précis (service partiel, déviation en cours ou fin de service sur cette portion)."
     else:
         th_msg = "Plus aucun passage ne figure sur la fiche horaire jusqu'à ce soir minuit (service terminé)." if theo.get("available") else ""
-        status = "tisseo_rt"
+        status = "tousteo_rt"
         title = "Aucun bus en circulation sur cette ligne actuellement"
-        summary = ("Tisséo n'annonce aucun véhicule en route sur cette ligne en ce moment. " + th_msg).strip()
+        summary = ("Toustéo n'annonce aucun véhicule en route sur cette ligne en ce moment. " + th_msg).strip()
 
     _dbg_payload = {
         "ok": True,
@@ -4673,7 +5058,7 @@ def api_debug_report():
                 "error": f"Rapport déjà envoyé pour cette recherche. Patientez {rem} s."
             }), 429
 
-    title = f"Tisséo /debug — Ligne {line_q} @ {stop_q}"
+    title = f"Toustéo /debug — Ligne {line_q} @ {stop_q}"
     parts = []
     if note_txt:
         parts.append(f"**Message utilisateur :**\n{note_txt[:100]}")

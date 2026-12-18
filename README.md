@@ -1,6 +1,6 @@
-# <img src="https://i.imgur.com/QHYgEPL.png" alt="Icône Tisséo Nano" width="32" align="absmiddle" /> Tisséo Nano
+# <img src="https://i.imgur.com/QHYgEPL.png" alt="Icône Toustéo" width="32" align="absmiddle" /> Toustéo
 
-Application web et PWA légère permettant de consulter en temps réel les prochains passages, calculer un itinéraire, suivre les véhicules en direct et consulter l'info-trafic du réseau **Tisséo** (Toulouse et sa région).
+Application web et PWA légère permettant de consulter en temps réel les prochains passages, calculer un itinéraire, suivre les véhicules en direct et consulter l'info-trafic du réseau **Toustéo** (Toulouse et sa région).
 
 ## Aperçu
 
@@ -30,13 +30,13 @@ Crée un fichier `docker-compose.yml` (et un fichier `.env` si tu souhaites exte
 
 ```yaml
 services:
-  tisseo-db:
+  tousteo-db:
     image: postgres:16-alpine
-    container_name: tisseo-db
+    container_name: tousteo-db
     restart: unless-stopped
     environment:
-      - POSTGRES_DB=tisseo
-      - POSTGRES_USER=tisseo
+      - POSTGRES_DB=tousteo
+      - POSTGRES_USER=tousteo
       - POSTGRES_PASSWORD=change_me_db_password
       - TZ=Europe/Paris
     volumes:
@@ -47,12 +47,12 @@ services:
       timeout: 5s
       retries: 5
 
-  tisseo:
-    image: philgoud/tisseo-nano:latest
-    container_name: tisseo
+  tousteo:
+    image: philgoud/tousteo-nano:latest
+    container_name: tousteo
     restart: unless-stopped
     depends_on:
-      tisseo-db:
+      tousteo-db:
         condition: service_healthy
     ports:
       - "2015:8000"
@@ -61,7 +61,7 @@ services:
       - LOG_LEVEL=INFO
       - DATA_DIR=/app/data
       - TMP_DIR=/app/tmp
-      - DATABASE_URL=postgresql://tisseo:change_me_db_password@tisseo-db:5432/tisseo
+      - DATABASE_URL=postgresql://tousteo:change_me_db_password@tousteo-db:5432/tousteo
       - GTFS_RT_URL=https://api.tisseo.fr/opendata/gtfsrt/GtfsRt.json
       - CACHE_DURATION=60
       - HTTP_TIMEOUT=15
@@ -102,22 +102,22 @@ Si tu disposes déjà d'une instance PostgreSQL accessible :
 
 ```bash
 docker run -d \
-  --name tisseo \
+  --name tousteo \
   --restart unless-stopped \
   -p 2015:8000 \
   -e TZ=Europe/Paris \
-  -e DATABASE_URL=postgresql://tisseo:change_me_db_password@127.0.0.1:5432/tisseo \
+  -e DATABASE_URL=postgresql://tousteo:change_me_db_password@127.0.0.1:5432/tousteo \
   -e GOTIFY_URL=https://gotify.exemple.fr \
   -e GOTIFY_TOKEN=votre_token_application_gotify \
   -v ./data:/app/data \
-  philgoud/tisseo-nano:latest
+  philgoud/tousteo-nano:latest
 ```
 
 ### Depuis les sources (build local)
 
 ```bash
-git clone https://github.com/PhilGoud/tisseo-nano.git
-cd tisseo-nano
+git clone https://github.com/PhilGoud/tousteo-nano.git
+cd tousteo-nano
 docker compose up -d --build
 ```
 
@@ -125,12 +125,12 @@ L'application est accessible par défaut sur le port `2015` (`http://localhost:2
 
 ## Synchronisation des données GTFS (`sync_gtfs.sh`)
 
-L'application s'appuie sur les données statiques GTFS du réseau Tisséo (arrêts, lignes, horaires théoriques et tracés) stockées dans `./data`, complétées en base PostgreSQL (notamment pour les grilles horaires métro).
+L'application s'appuie sur les données statiques GTFS du réseau Toustéo (arrêts, lignes, horaires théoriques et tracés) stockées dans `./data`, complétées en base PostgreSQL (notamment pour les grilles horaires métro).
 
 Le script `sync_gtfs.sh` permet de maintenir ces données à jour automatiquement :
 1. **Détection des mises à jour** : interroge l'API Open Data de Toulouse Métropole et compare l'empreinte SHA-256 de la dernière archive `.zip` publiée avec celle enregistrée localement (`.gtfs_state/last_sha256`).
 2. **Extraction ciblée** : si l'archive a changé, extrait uniquement les fichiers nécessaires (`trips.txt`, `stop_times.txt`, `routes.txt`, `stops.txt`) dans `./data`.
-3. **Rechargement automatique** : redémarre le conteneur Docker `tisseo` uniquement lorsqu'une mise à jour a été appliquée.
+3. **Rechargement automatique** : redémarre le conteneur Docker `tousteo` uniquement lorsqu'une mise à jour a été appliquée.
 
 ### Automatisation avec `cron`
 
@@ -143,12 +143,12 @@ chmod +x sync_gtfs.sh
 Puis ajoute la ligne suivante dans la crontab (`sudo crontab -e` si Docker nécessite les droits root) :
 
 ```cron
-30 4 * * * /chemin/vers/tisseo-nano/sync_gtfs.sh >/dev/null 2>> /chemin/vers/tisseo-nano/sync_gtfs.log
+30 4 * * * /chemin/vers/tousteo-nano/sync_gtfs.sh >/dev/null 2>> /chemin/vers/tousteo-nano/sync_gtfs.log
 ```
 
 ## Mentions & Confidentialité
 
 - Réalisé par **Phil_Goud** — Contact : [goud.so](https://goud.so)
 - Projet personnel et indépendant basé sur les API publiques open data.
-- **Tisséo** est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce projet n'est pas lié à cette entreprise.
+- **Toustéo** est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce projet n'est pas lié à cette entreprise.
 - Aucune donnée personnelle n'est collectée ni conservée lors de la visite.

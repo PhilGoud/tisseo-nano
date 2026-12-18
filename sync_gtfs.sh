@@ -5,9 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR="${DATA_DIR:-$SCRIPT_DIR/data}"
 STATE_DIR="${STATE_DIR:-$SCRIPT_DIR/.gtfs_state}"
 HASH_FILE="$STATE_DIR/last_sha256"
-TMP_ZIP="/tmp/tisseo_gtfs_latest.zip"
+TMP_ZIP="/tmp/tousteo_gtfs_latest.zip"
 LOG_FILE="${LOG_FILE:-$SCRIPT_DIR/sync_gtfs.log}"
-CONTAINER_NAME="${CONTAINER_NAME:-tisseo}"
+CONTAINER_NAME="${CONTAINER_NAME:-tousteo}"
 
 mkdir -p "$DATA_DIR" "$STATE_DIR"
 
@@ -68,7 +68,7 @@ import zipfile
 
 out_zip = sys.argv[1]
 api_url = "https://data.toulouse-metropole.fr/api/explore/v2.1/catalog/datasets/tisseo-gtfs/records?limit=20"
-headers = {"User-Agent": "tisseo-nano-sync/1.0"}
+headers = {"User-Agent": "tousteo-nano-sync/1.0"}
 
 req = urllib.request.Request(api_url, headers=headers)
 with urllib.request.urlopen(req, timeout=25) as resp:
@@ -170,7 +170,7 @@ fi
 if [[ -n "${GOTIFY_URL:-}" && -n "${GOTIFY_TOKEN:-}" ]]; then
     if curl -fsS -X POST "${GOTIFY_URL%/}/message?token=${GOTIFY_TOKEN}" \
         -H "Content-Type: application/json" \
-        -d "{\"title\":\"Tisséo Nano — GTFS mis à jour\",\"message\":\"Nouvelle archive GTFS injectée (${NEW_SHA:0:12}).\",\"priority\":3}" >/dev/null; then
+        -d "{\"title\":\"Toustéo — GTFS mis à jour\",\"message\":\"Nouvelle archive GTFS injectée (${NEW_SHA:0:12}).\",\"priority\":3}" >/dev/null; then
         log "Notification Gotify envoyée."
     else
         log "Avertissement : échec de l'envoi de la notification Gotify."
