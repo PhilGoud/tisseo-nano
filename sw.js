@@ -6,13 +6,14 @@ function fetchWithTimeout(request, timeoutMs = 3500) {
     .finally(() => clearTimeout(timer));
 }
 
-const CACHE_NAME = 'tousteo-v31';
+const CACHE_NAME = 'tousteo-v32';
 const ASSETS = [
     '/',
     '/style.css?v=v1797468807',
     '/script.js?v=v1797468807',
     '/logo.webp',
-    '/manifest.json'
+    '/manifest.json',
+  '/home-logo.webp'
 ];
 
 self.addEventListener('install', (event) => {

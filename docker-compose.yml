@@ -54,3 +54,4 @@ services:
       - ./script.js:/app/script.js:ro
       - ./sw.js:/app/sw.js:ro
       - ./manifest.json:/app/manifest.json:ro
+      - ./home-logo.webp:/app/home-logo.webp:ro

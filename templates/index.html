@@ -87,11 +87,9 @@
             </div>
 
             <!-- Identité visuelle sur l'écran d'accueil -->
-            <div id="empty-state-brand" class="empty-state-brand">
-                <div class="empty-state-logo-wrap">
-                    <img src="/logo.webp" alt="Toustéo" class="empty-state-logo">
-                </div>
-                <h1 class="home-app-title">Toustéo</h1>
+            <div id="empty-state-brand" class="empty-state-brand home-brand--banner">
+                <img src="/home-logo.webp" alt="Toustéo" class="home-logo-banner" decoding="async">
+                <h1 class="sr-only">Toustéo</h1>
                 <p class="home-app-subtitle">L'app communautaire des transports toulousains</p>
             </div>
 
@@ -138,7 +136,7 @@
             <div class="fullscreen-modal-header">
                 <div class="fullscreen-modal-title-wrap">
                     <span data-ui-icon="help" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
-                    <h3 id="help-modal-title">Comment ça marche ?</h3>
+                    <h3 id="help-modal-title">À propos</h3>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeHelpModal()" aria-label="Fermer">
                     <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
@@ -146,9 +144,9 @@
             </div>
             <div class="fullscreen-modal-body help-modal-body">
                 <div class="help-intro">
-                    <p><strong>Toustéo</strong> permet de consulter en un coup d'œil les prochains passages en temps réel, la position estimée des véhicules sur leur trajet et les alertes trafic du réseau Toustéo (Toulouse et sa métropole).</p>
+                    <p><strong>Toustéo</strong> permet de consulter en un coup d'œil les prochains passages en temps réel, la position estimée des véhicules sur leur trajet et les alertes trafic du réseau Tisséo (Toulouse et sa métropole).</p>
                     <p>L'application fonctionne sans création de compte, ne collecte aucune donnée personnelle et mémorise automatiquement vos préférences directement sur votre appareil.</p>
-                    <p><small>Projet personnel et indépendant de <a href="https://goud.so" target="_blank" rel="noopener noreferrer">Phil_Goud</a> basé sur les API publiques open data. Toustéo est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</small></p>
+                    <p><small>Projet personnel et indépendant de <a href="https://goud.so" target="_blank" rel="noopener noreferrer">Phil_Goud</a> basé sur les API publiques open data. Tisséo est la marque commerciale du réseau de transports en commun de Toulouse et sa région ; ce site n'est pas lié à cette entreprise.</small></p>
                 </div>
 
                 <details class="help-accordion" open>
@@ -229,7 +227,7 @@
                         </div>
                     </summary>
                     <div class="details-content">
-                        <p>Le panneau <strong>Info-Trafic</strong> recense les perturbations, travaux et déviations en cours sur l'ensemble du réseau Toustéo.</p>
+                        <p>Le panneau <strong>Info-Trafic</strong> recense les perturbations, travaux et déviations en cours sur l'ensemble du réseau Tisséo.</p>
                         <p>Dès que vous sélectionnez un arrêt, les alertes sont <strong>automatiquement filtrées</strong> sur les lignes qui le desservent. Vous pouvez à tout moment toucher les badges de lignes en haut du panneau Info-Trafic (y compris <strong>Global</strong>) pour ajouter ou retirer des lignes, puis cliquer sur une alerte pour en lire le détail complet.</p>
                     </div>
                 </details>
@@ -385,7 +383,7 @@
                     <span data-ui-icon="warn" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <div class="crowd-modal-title-stack">
                         <h3 id="crowd-alert-modal-title">Alertes communauté</h3>
-                        <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Toustéo, limité aux utilisateurs de l'application</p>
+                        <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Tisséo, limité aux utilisateurs de l'application</p>
                     </div>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeCrowdAlertModal()" aria-label="Fermer">

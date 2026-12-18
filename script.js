@@ -8,6 +8,7 @@ const _UI_ICONS_SVG = {
     help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
     star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
     compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+    install: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
     share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
     back: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
     feedback: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -2622,14 +2623,24 @@ function renderHomeScreen() {
 
     html += `
         <div class="home-actions-stack">${nearbyBtnHtml}
-            <button type="button" class="btn-help-home" onclick="openHelpModal()">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                </svg>
-                <span>Comment ça marche ?</span>
-            </button>
+            <div class="home-secondary-row">
+                <button type="button" class="btn-help-home" onclick="openHelpModal()">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                    <span>À propos</span>
+                </button>
+                <button type="button" id="pwa-install-btn" class="btn-help-home btn-install-home" hidden onclick="triggerPwaInstall()">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3v12"></path>
+                        <path d="m7 10 5 5 5-5"></path>
+                        <path d="M5 21h14"></path>
+                    </svg>
+                    <span>Installer</span>
+                </button>
+            </div>
         </div>
     </div>`;
 
@@ -6919,4 +6930,64 @@ if (!window._crowdFormPromptListenersInstalled) {
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', runOnce, { once: true });
     else runOnce();
+})();
+
+(() => {
+    let deferredInstallPrompt = null;
+
+    function isRunningAsPwa() {
+        return (
+            window.matchMedia("(display-mode: standalone)").matches ||
+            window.matchMedia("(display-mode: fullscreen)").matches ||
+            window.matchMedia("(display-mode: minimal-ui)").matches ||
+            window.navigator.standalone === true
+        );
+    }
+
+    function syncInstallBtn() {
+        const btn = document.getElementById("pwa-install-btn");
+        if (!btn) return;
+        btn.hidden = isRunningAsPwa() || !deferredInstallPrompt;
+    }
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        syncInstallBtn();
+    });
+
+    window.addEventListener("appinstalled", () => {
+        deferredInstallPrompt = null;
+        syncInstallBtn();
+    });
+
+    window.triggerPwaInstall = async () => {
+        if (isRunningAsPwa()) {
+            syncInstallBtn();
+            return;
+        }
+        const promptEvent = deferredInstallPrompt || window.__tousteoDeferredPrompt || null;
+        if (!promptEvent) {
+            console.warn("[PWA] Aucun beforeinstallprompt disponible.");
+            syncInstallBtn();
+            return;
+        }
+        promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        deferredInstallPrompt = null;
+        window.__tousteoDeferredPrompt = null;
+        syncInstallBtn();
+        return choice;
+    };
+
+    const origRefresh = window.refreshHomePreviews;
+    if (typeof origRefresh === "function") {
+        window.refreshHomePreviews = function (...args) {
+            const res = origRefresh.apply(this, args);
+            syncInstallBtn();
+            return res;
+        };
+    }
+
+    document.addEventListener("DOMContentLoaded", syncInstallBtn);
 })();

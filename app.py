@@ -2780,6 +2780,10 @@ def serve_style_css():
     resp = _serve_cached_web_asset("style.css", "text/css", max_age=86400)
     resp.headers["Content-Type"] = "text/css; charset=utf-8"
     return resp
+    
+@app.get("/home-logo.webp")
+def home_logo():
+    return send_from_directory("/app", "home-logo.webp", mimetype="image/webp")
 
 @app.route("/manifest.json")
 def serve_manifest_json():
