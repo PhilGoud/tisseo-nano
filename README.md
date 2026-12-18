@@ -1,4 +1,5 @@
-# <img src="https://i.imgur.com/QHYgEPL.png" alt="Icône Toustéo" width="32" align="absmiddle" /> Toustéo
+<img src="https://i.imgur.com/tEKCI1m.png" alt="Icône Toustéo" width="250" /> 
+# Toustéo
 
 Application web et PWA légère permettant de consulter en temps réel les prochains passages, calculer un itinéraire, suivre les véhicules en direct et consulter l'info-trafic du réseau **Toustéo** (Toulouse et sa région).
 
