@@ -21,7 +21,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="apple-touch-icon" href="/logo.webp">
-    <link rel="stylesheet" href="/style.css?v=v1797468807">
+    <link rel="stylesheet" href="/style.css?v=v1797553403">
 </head>
 
 <body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
@@ -128,7 +128,7 @@
                     <circle cx="11" cy="11" r="8"></circle>
                     <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
-                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt (ex: Jean Jaurès)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt ou une rue (ex: Jean Jaurès)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
                 <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -377,7 +377,7 @@
                                 <circle cx="11" cy="11" r="8"></circle>
                                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                             </svg>
-                            <input type="text" id="itin-from-input" placeholder="Chercher un arrêt de départ (ex: Arènes)" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
+                            <input type="text" id="itin-from-input" placeholder="Arrêt ou rue de départ (ex: Arènes)" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
                             <button type="button" id="itin-nearby-btn" class="nearby-input-btn" onclick="locateItineraryDeparture()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
@@ -401,7 +401,7 @@
                                 <circle cx="11" cy="11" r="8"></circle>
                                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                             </svg>
-                            <input type="text" id="itin-to-input" placeholder="Chercher un arrêt d'arrivée" autocomplete="off" onfocus="onItineraryStopInput('to', event)" oninput="onItineraryStopInput('to', event)">
+                            <input type="text" id="itin-to-input" placeholder="Arrêt ou rue d'arrivée" autocomplete="off" onfocus="onItineraryStopInput('to', event)" oninput="onItineraryStopInput('to', event)">
                             <button type="button" id="itin-clear-to" class="clear-input-btn" onclick="clearItineraryStopInput('to')" style="display: none;" aria-label="Effacer l'arrivée">
                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -515,18 +515,19 @@
                         <div id="crowd-mode-pills" class="crowd-mode-bar" role="group" aria-label="Périmètre transport"></div>
                     </div>
 
+                    <div class="itin-field-group" id="crowd-category-group" style="display:none;">
+                    <span class="itin-label">Nature du signalement</span>
+                    <div id="crowd-category-pills" class="crowd-category-bar" role="group" aria-label="Nature du signalement">
+                    <button type="button" class="crowd-category-btn is-active" data-category="outage" onclick="setCrowdCategory('outage')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Panne</span></button>
+                    <button type="button" class="crowd-category-btn" data-category="skipped_stop" onclick="setCrowdCategory('skipped_stop')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="6" y1="18" x2="18" y2="6"/></svg><span>Arrêt non desservi</span></button>
+                    <button type="button" class="crowd-category-btn" data-category="pmr_access" onclick="setCrowdCategory('pmr_access')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="5" r="2"/><path d="M11 7l1.5 6h4.5l2 5"/><path d="M12.5 13H9.5"/><path d="M7.5 11.5a5.5 5.5 0 1 0 7.2 5.2"/></svg><span>Accès handicapés</span></button>
+                    </div>
+                    </div>
+
                     <div id="crowd-line-row" class="itin-field-group">
                         <span id="crowd-line-label" class="itin-label">Ligne en panne</span>
                         <div id="crowd-line-pills" class="stop-badges"></div>
-                        <div class="itin-field-group" id="crowd-category-group" style="display:none;">
-                            <span class="itin-label">Nature du signalement</span>
-                            <div id="crowd-category-pills" class="crowd-category-bar" role="group" aria-label="Nature du signalement">
-                                <button type="button" class="crowd-category-btn is-active" data-category="outage" onclick="setCrowdCategory('outage')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Panne</span></button>
-                                <button type="button" class="crowd-category-btn" data-category="skipped_stop" onclick="setCrowdCategory('skipped_stop')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="6" y1="18" x2="18" y2="6"/></svg><span>Arrêt non desservi</span></button>
-                                <button type="button" class="crowd-category-btn" data-category="pmr_access" onclick="setCrowdCategory('pmr_access')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="5" r="2"/><path d="M11 7l1.5 6h4.5l2 5"/><path d="M12.5 13H9.5"/><path d="M7.5 11.5a5.5 5.5 0 1 0 7.2 5.2"/></svg><span>Accès handicapés</span></button>
-                            </div>
-                        </div>
-                    </div>
+</div>
 
                     <div id="crowd-bus-row" class="itin-field-group" style="display: none;">
                         <label for="crowd-bus-select" class="itin-label">Bus concerné (5 min en arrière)</label>
@@ -583,7 +584,7 @@
         </div>
     </div>
 
-    <script src="/script.js?v=v1797468807"></script>
+    <script src="/script.js?v=v1797553403"></script>
     <script>
         (function() {
             if (window.__tisseoNavHierarchyV1) return;

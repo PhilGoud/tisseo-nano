@@ -14,5 +14,7 @@ RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://geo.a
 
 COPY . .
 
+RUN chmod +x /app/sync_gtfs.sh /app/sync_ban_31.sh 2>/dev/null || true
+
 ENV GUNICORN_PRELOAD="1"
 CMD ["gunicorn", "--preload", "--worker-class", "gthread", "--bind", "0.0.0.0:8000", "--workers", "4", "--threads", "6", "--timeout", "60", "--keep-alive", "5", "--access-logfile", "/dev/null", "--log-level", "error", "app:app"]

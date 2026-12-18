@@ -1678,7 +1678,7 @@ body.display-page {
     width: 36px;
     height: 36px;
     padding: 0;
-    border-radius: 11px;
+    border-radius: 50%;
     border: 1px solid rgba(255, 255, 255, 0.3);
     background: rgba(27, 22, 66, 0.24);
     color: #ffffff;
@@ -3274,6 +3274,9 @@ details.is-highlighted {
 }
 
 .itin-duration-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     padding: 3px 10px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.1);
@@ -4353,4 +4356,55 @@ details.is-highlighted {
 .next-theo-cell-time.is-delayed {
     color: #ff7b72 !important;
     font-weight: 700;
+}
+
+@keyframes depCardEnterAtomic {
+    0% {
+        opacity: 0;
+        transform: translateY(8px) scale(0.985);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+.departure-card.is-entering,
+.board-card.is-entering {
+    animation: depCardEnterAtomic 0.24s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+.departure-card.is-departing,
+.board-card.is-departing {
+    opacity: 0 !important;
+    transform: translateX(14px) scale(0.97) !important;
+    max-height: 0 !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    overflow: hidden !important;
+    pointer-events: none !important;
+    transition: opacity 0.2s ease, transform 0.2s ease, max-height 0.22s ease, margin 0.22s ease, padding 0.22s ease !important;
+}
+/* --- RÉSULTATS RUE (/api/search) --- */
+.stop-result-item.is-street-result {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 10px;
+}
+
+.street-result-pin {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(230, 57, 103, 0.18);
+    border: 1px solid rgba(243, 83, 125, 0.42);
+    color: var(--tisseo-pink-light);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.stop-result-item.is-street-result .stop-result-main {
+    flex: 1 1 auto;
 }

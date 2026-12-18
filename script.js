@@ -1521,14 +1521,19 @@ function smartSyncDepartureCards(listEl, schedules, isBoard = false) {
             const k = computeScheduleItemKey(s);
             let cardEl = existingByKey.get(k);
             if (cardEl) {
-                cardEl.classList.remove('is-departing');
-                cardEl.style.animation = '';
+                cardEl.classList.remove('is-departing', 'is-entering');
                 cardEl.style.setProperty('--stagger-idx', String(Math.min(idx, isBoard ? 12 : 10)));
                 patchDepartureCardElement(cardEl, s, isBoard);
             } else {
                 const temp = document.createElement('div');
                 temp.innerHTML = buildDepartureCardHtml(s, idx, isBoard).trim();
                 cardEl = temp.firstElementChild;
+                if (!prefersReducedMotion()) {
+                    cardEl.classList.add('is-entering');
+                    setTimeout(() => {
+                        if (cardEl && cardEl.isConnected) cardEl.classList.remove('is-entering');
+                    }, 280);
+                }
                 existingByKey.set(k, cardEl);
             }
             const refNode = listEl.children[idx] || null;
@@ -2512,12 +2517,119 @@ function formatNearbyDistance(distanceKm) {
 
 let nearbySelectionTarget = null;
 
+const SEARCH_STREET_PIN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>';
+
+function isStreetSearchItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    return item.kind === 'street' || (!item.stop_id && Boolean(item.street_name || item.label));
+}
+
+async function renderNearbyStopsForCoords(lat, lon, resultsDiv, emptyLabel = 'Aucun arrêt trouvé à proximité.') {
+    try {
+        const catalog = await getStopsGeoCatalog();
+        const sorted = catalog
+            .map(s => ({
+                stop_id: s.stop_id,
+                stop_name: s.stop_name,
+                routes: Array.isArray(s.routes) ? s.routes : [],
+                distance: haversineKm(lat, lon, s.lat, s.lon)
+            }))
+            .sort((a, b) => a.distance - b.distance);
+
+        const byName = new Map();
+        for (const s of sorted) {
+            const key = (s.stop_name || '').trim().toLowerCase();
+            if (!key) continue;
+            const existing = byName.get(key);
+            if (!existing) {
+                byName.set(key, {
+                    stop_id: s.stop_id,
+                    stop_name: s.stop_name,
+                    routes: [...s.routes],
+                    distance: s.distance
+                });
+            } else {
+                const seenRoutes = new Set(existing.routes.map(r => (typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r)))));
+                for (const r of s.routes) {
+                    const rk = typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r));
+                    if (!seenRoutes.has(rk)) {
+                        seenRoutes.add(rk);
+                        existing.routes.push(r);
+                    }
+                }
+                if ((!existing.routes.length || String(existing.stop_id).startsWith('stop_area:')) && s.routes.length) {
+                    existing.stop_id = s.stop_id;
+                }
+            }
+        }
+        const nearest = Array.from(byName.values()).slice(0, NEARBY_RESULTS_LIMIT);
+
+        if (nearest.length === 0) {
+            resultsDiv.innerHTML = `<div class="nearby-status">${escapeHtml(emptyLabel)}</div>`;
+            return;
+        }
+
+        let html = '';
+        nearest.forEach((s, i) => {
+            const safeName = s.stop_name.replace(/'/g, "\\'");
+            const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0
+                ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>`
+                : '';
+            html += `
+                <div class="nearby-item" style="--stagger-idx:${i};" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')">
+                    <div class="nearby-item-main">
+                        <span class="nearby-name">${escapeHtml(s.stop_name)}</span>
+                        ${badgesHtml}
+                    </div>
+                    <div class="nearby-item-right">
+                        <span class="nearby-distance">${formatNearbyDistance(s.distance)}</span>
+                        <svg class="nearby-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="9 18 15 12 9 6"></polyline>
+                        </svg>
+                    </div>
+                </div>
+            `;
+        });
+        resultsDiv.innerHTML = html;
+    } catch (e) {
+        resultsDiv.innerHTML = '<div class="nearby-status is-error">Erreur lors de la recherche des arrêts.</div>';
+    }
+}
+
+window.openNearbyModalForCoords = async function(lat, lon, label = '', target = null) {
+    const latNum = parseFloat(lat);
+    const lonNum = parseFloat(lon);
+    if (Number.isNaN(latNum) || Number.isNaN(lonNum)) return;
+
+    nearbySelectionTarget = target;
+    const modal = document.getElementById('nearby-modal');
+    if (!modal) return;
+    const titleEl = document.getElementById('nearby-modal-title');
+    if (titleEl) {
+        titleEl.textContent = label ? `Arrêts proches — ${label}` : 'Arrêts à proximité';
+    }
+    modal.style.zIndex = target ? '2200' : '';
+    modal.classList.remove('is-closing');
+    delete modal.dataset.closing;
+    modal.style.display = 'block';
+
+    const resultsDiv = document.getElementById('nearby-results');
+    if (!resultsDiv) return;
+    resultsDiv.innerHTML = `
+        <div class="nearby-status">
+            <p>Recherche des arrêts les plus proches…</p>
+        </div>
+        ${renderSkeleton(6)}
+    `;
+    await renderNearbyStopsForCoords(latNum, lonNum, resultsDiv, 'Aucun arrêt trouvé près de cette rue.');
+};
+
 window.openNearbyModal = function(target = null) {
     nearbySelectionTarget = target;
     const modal = document.getElementById('nearby-modal');
     if (!modal) return;
-    const titleEl = document.getElementById('crowd-alert-modal-title');
-    if (titleEl) titleEl.textContent = 'Alertes communauté';
+    const titleEl = document.getElementById('nearby-modal-title');
+    if (titleEl) titleEl.textContent = 'Arrêts à proximité';
     modal.style.zIndex = target ? '2200' : '';
     modal.classList.remove('is-closing');
     delete modal.dataset.closing;
@@ -2639,10 +2751,11 @@ window.selectNearbyStop = function(stopId, stopName) {
         if (typeof _crowdSetStop === 'function') _crowdSetStop(stopId, stopName);
         return;
     }
-    if (nearbySelectionTarget === 'itin-from') {
+    if (nearbySelectionTarget === 'itin-from' || nearbySelectionTarget === 'itin-to') {
+        const kind = nearbySelectionTarget === 'itin-to' ? 'to' : 'from';
         window.closeNearbyModal();
         if (typeof pickItineraryStop === 'function') {
-            pickItineraryStop('from', stopId, stopName);
+            pickItineraryStop(kind, stopId, stopName);
         }
         return;
     }
@@ -2945,7 +3058,18 @@ window.selectStop = async function(stopId, stopName, preserveFilters = false, st
     });
 
     const container = document.getElementById('stop-schedule-container');
-    container.innerHTML = renderSkeleton(4);
+    const hasExistingForStop = !isNewStop && Boolean(container && container.querySelector('.departure-card'));
+    const cachedBootSchedules = !hasExistingForStop ? sortSchedulesByRealArrival(getCachedFutureSchedules(stopId)) : [];
+    if (!hasExistingForStop) {
+        if (cachedBootSchedules.length > 0) {
+            const bootHref = initialLinesParam ? `/display/${stopId}?lines=${encodeURIComponent(initialLinesParam)}` : `/display/${stopId}`;
+            const bootBar = `<div class="selected-stop-bar">${renderQuaiCycleButtonHtml()}<div class="selected-stop-routes"></div><a href="${bootHref}" class="btn-display-icon" title="Mode Panneau pour ${stopName}" aria-label="Mode Panneau"></a></div>`;
+            container.innerHTML = bootBar + renderIndexDepartureCards(cachedBootSchedules) + `<div class="stop-panel-footer">${formatServerUpdatedLabel()}</div>`;
+            applyRouteFilter();
+        } else {
+            container.innerHTML = renderSkeleton(4);
+        }
+    }
 
     try {
         let schedules = [];
@@ -3121,7 +3245,11 @@ async function initDashboard() {
 
     if (stopParam) {
         parseRouteFiltersParam(linesParam || '');
-        window.selectStop(stopParam, stopNameParam || `Arrêt ${stopParam}`, true);
+        if (currentFilteredStopId === stopParam && document.querySelector('#stop-schedule-container .departure-card')) {
+            refreshActiveIndexSchedules();
+        } else {
+            window.selectStop(stopParam, stopNameParam || `Arrêt ${stopParam}`, true);
+        }
     } else if (!currentFilteredStopId) {
         renderHomeScreen();
         updateHomeUtilityBarVisibility();
@@ -4187,32 +4315,60 @@ function syncEmptySavedStopsLayout() {
       return;
     }
 
+    if (window.__mainSearchAbortCtrl) {
+      try { window.__mainSearchAbortCtrl.abort(); } catch (_) {}
+    }
+    window.__mainSearchAbortCtrl = new AbortController();
+
     try {
-      const res = await fetch(`/api/search_stops?q=${encodeURIComponent(query)}`);
+      const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {
+        signal: window.__mainSearchAbortCtrl.signal
+      });
       if (typeof syncServerUpdatedAt === "function") syncServerUpdatedAt(res);
-      const stops = await res.json();
-      if (!Array.isArray(stops) || stops.length === 0) {
+      const items = await res.json();
+      if (!Array.isArray(items) || items.length === 0) {
         list.style.display = "none";
         return;
       }
       list.innerHTML = "";
-      stops.forEach((s, i) => {
+      items.forEach((s, i) => {
         const li = document.createElement("li");
-        li.className = "stop-result-item";
+        const isStreet = isStreetSearchItem(s);
+        li.className = isStreet ? "stop-result-item is-street-result" : "stop-result-item";
         li.style.setProperty("--stagger-idx", String(Math.min(i, 8)));
-        const communeHtml = s.commune ? `<span class="stop-result-commune">${s.commune}</span>` : "";
-        li.innerHTML = `
-          <div class="stop-result-main">
-            <span class="stop-result-name">${s.stop_name}</span>
-            ${communeHtml}
-          </div>
-          ${typeof renderStopBadges === "function" ? renderStopBadges(s.routes) : ""}
-        `;
-        li.onclick = () => window.selectStop(s.stop_id, s.stop_name, false, s.commune || "");
+
+        if (isStreet) {
+          const title = s.street_name || s.label || "";
+          const sub = [s.postcode, s.commune].filter(Boolean).join(" ");
+          li.innerHTML = `
+            <span class="street-result-pin" aria-hidden="true">${SEARCH_STREET_PIN_SVG}</span>
+            <div class="stop-result-main">
+              <span class="stop-result-name">${escapeHtml(title)}</span>
+              ${sub ? `<span class="stop-result-commune">${escapeHtml(sub)}</span>` : ""}
+            </div>
+          `;
+          li.onclick = () => {
+            list.style.display = "none";
+            if (typeof window.openNearbyModalForCoords === "function") {
+              window.openNearbyModalForCoords(s.lat, s.lon, title, null);
+            }
+          };
+        } else {
+          const communeHtml = s.commune ? `<span class="stop-result-commune">${escapeHtml(s.commune)}</span>` : "";
+          li.innerHTML = `
+            <div class="stop-result-main">
+              <span class="stop-result-name">${escapeHtml(s.stop_name || s.label || "")}</span>
+              ${communeHtml}
+            </div>
+            ${typeof renderStopBadges === "function" ? renderStopBadges(s.routes) : ""}
+          `;
+          li.onclick = () => window.selectStop(s.stop_id, s.stop_name, false, s.commune || "");
+        }
         list.appendChild(li);
       });
       list.style.display = "block";
     } catch (e) {
+      if (e && e.name === "AbortError") return;
       console.error(e);
     }
   }
@@ -4704,25 +4860,45 @@ function _fillStopListElement(listEl, kind, items, fallbackCommune = "", isFavLi
     ? `<svg class="itin-fav-star" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`
     : "";
   items.slice(0, 8).forEach((s, i) => {
-    const sid = s.stop_id || s.id || "";
-    const sname = s.stop_name || s.name || sid;
-    const commune = s.commune || fallbackCommune || "";
+    const isStreet = !isFavList && isStreetSearchItem(s);
     const li = document.createElement("li");
-    li.className = "stop-result-item";
+    li.className = isStreet ? "stop-result-item is-street-result" : "stop-result-item";
     li.style.setProperty("--stagger-idx", String(Math.min(i, 8)));
-    const communeHtml = commune ? `<span class="stop-result-commune">${commune}</span>` : "";
-    const badgesHtml = typeof renderStopBadges === "function" ? renderStopBadges(s.routes || []) : "";
-    li.innerHTML = `
-      <div class="itin-stop-lead">
-        ${starSvg}
+
+    if (isStreet) {
+      const title = s.street_name || s.label || "";
+      const sub = [s.postcode, s.commune].filter(Boolean).join(" ");
+      li.innerHTML = `
+        <span class="street-result-pin" aria-hidden="true">${SEARCH_STREET_PIN_SVG}</span>
         <div class="stop-result-main">
-          <span class="stop-result-name">${sname}</span>
-          ${communeHtml}
+          <span class="stop-result-name">${escapeHtml(title)}</span>
+          ${sub ? `<span class="stop-result-commune">${escapeHtml(sub)}</span>` : ""}
         </div>
-      </div>
-      ${badgesHtml}
-    `;
-    li.onclick = () => pickItineraryStop(kind, sid, sname);
+      `;
+      li.onclick = () => {
+        _hideItinSuggestions(null);
+        if (typeof window.openNearbyModalForCoords === "function") {
+          window.openNearbyModalForCoords(s.lat, s.lon, title, kind === "to" ? "itin-to" : "itin-from");
+        }
+      };
+    } else {
+      const sid = s.stop_id || s.id || "";
+      const sname = s.stop_name || s.name || sid;
+      const commune = s.commune || fallbackCommune || "";
+      const communeHtml = commune ? `<span class="stop-result-commune">${escapeHtml(commune)}</span>` : "";
+      const badgesHtml = typeof renderStopBadges === "function" ? renderStopBadges(s.routes || []) : "";
+      li.innerHTML = `
+        <div class="itin-stop-lead">
+          ${starSvg}
+          <div class="stop-result-main">
+            <span class="stop-result-name">${escapeHtml(sname)}</span>
+            ${communeHtml}
+          </div>
+        </div>
+        ${badgesHtml}
+      `;
+      li.onclick = () => pickItineraryStop(kind, sid, sname);
+    }
     listEl.appendChild(li);
   });
   listEl.style.display = "block";
@@ -4761,7 +4937,7 @@ function onItineraryStopInput(kind, ev) {
   clearTimeout(itinSearchTimer);
   itinSearchTimer = setTimeout(async () => {
     try {
-      const res = await fetch(`/api/search_stops?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
       if (typeof syncServerUpdatedAt === "function") syncServerUpdatedAt(res);
       const stops = await res.json();
       if (!Array.isArray(stops) || stops.length === 0) {
@@ -4911,7 +5087,7 @@ function _renderItineraryOptionsList(rawOpts) {
           <span class="itin-card-hours">${_fmtSecToClock(o.depart_time)} → ${_fmtSecToClock(o.arrive_time)}</span>
           <div class="itin-card-meta">
             <span class="itin-transfer-pill${isDirect ? "" : " has-xfer"}">${xferLabel}</span>
-            <span class="itin-duration-pill">${mins} min</span>
+            <span class="itin-duration-pill"><svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span>${mins} min</span></span>
           </div>
         </div>
         <div class="itin-timeline">${rowsHtml.join("")}</div>
@@ -5318,8 +5494,10 @@ function _crowdComputeRowWidths(count) {
 function _crowdUpdateProgressiveVisibility() {
     const hasStop = Boolean(crowdStop && crowdStop.stop_id);
     const modeRow = document.getElementById('crowd-mode-row');
+    const lineRow = document.getElementById('crowd-line-row');
     const linePills = document.getElementById('crowd-line-pills');
-    const lineGroup = linePills ? linePills.closest('.itin-field-group') : null;
+    const lineLabel = document.getElementById('crowd-line-label');
+    const lineGroup = lineRow || (linePills ? linePills.closest('.itin-field-group') : null);
     const catGroup = document.getElementById('crowd-category-group');
     const dedupBox = document.getElementById('crowd-tisseo-dedup-box');
 
@@ -5332,11 +5510,9 @@ function _crowdUpdateProgressiveVisibility() {
     }
 
     const isPmr = (typeof crowdCategory !== 'undefined' && crowdCategory === 'pmr_access');
-    if (isPmr) {
-        if (lineGroup) lineGroup.style.display = 'none';
-    } else {
-        if (lineGroup) lineGroup.style.display = '';
-    }
+    if (lineGroup) lineGroup.style.display = '';
+    if (lineLabel) lineLabel.style.display = isPmr ? 'none' : '';
+    if (linePills) linePills.style.display = isPmr ? 'none' : '';
     if (catGroup) catGroup.style.display = '';
 
     const hasLineChoice = crowdSelectedLines.size > 0 || isPmr;
@@ -5415,7 +5591,7 @@ window.onCrowdLineChange = async function() {
     const busRow = document.getElementById('crowd-bus-row'), busSel = document.getElementById('crowd-bus-select');
     const rObj = crowdStopRoutesList.find(r => String(r.route_short_name || '').toLowerCase() === String(crowdLine || '').toLowerCase());
     const effMode = rObj ? _crowdDetectMode(rObj) : crowdMode;
-    if (crowdKind === 'outage' && effMode === 'bus' && crowdStop && crowdLine && busRow && busSel) {
+    if (crowdKind === 'outage' && crowdCategory !== 'skipped_stop' && effMode === 'bus' && crowdStop && crowdLine && busRow && busSel) {
         let matched = [];
         try {
             const res = await fetch(`/api/stop_schedules/${encodeURIComponent(crowdStop.stop_id)}`);
@@ -5466,14 +5642,23 @@ window.onCrowdStopSearchInput = function() {
     crowdStop = null;
     if (!q || !box) { if (box) box.style.display = 'none'; if (typeof _crowdUpdateProgressiveVisibility === 'function') _crowdUpdateProgressiveVisibility(); return; }
     crowdSearchTimer = setTimeout(async () => {
+        if (window.__crowdSearchAbortCtrl) {
+            try { window.__crowdSearchAbortCtrl.abort(); } catch (_) {}
+        }
+        window.__crowdSearchAbortCtrl = new AbortController();
         try {
-            const res = await fetch(`/api/search_stops?q=${encodeURIComponent(q)}`);
-            const stops = await res.json();
-            if (!Array.isArray(stops) || !stops.length) { box.style.display = 'none'; return; }
+            const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, {
+                signal: window.__crowdSearchAbortCtrl.signal
+            });
+            const items = await res.json();
+            const stops = (Array.isArray(items) ? items : []).filter(s => !isStreetSearchItem(s));
+            if (!stops.length) { box.style.display = 'none'; return; }
             box.innerHTML = stops.slice(0, 8).map((s, i) => {
                 let distSub = '';
-                if (crowdUserCoords && s.lat != null && s.lon != null && !Number.isNaN(parseFloat(s.lat)) && !Number.isNaN(parseFloat(s.lon))) {
-                    const dk = haversineKm(crowdUserCoords.lat, crowdUserCoords.lon, parseFloat(s.lat), parseFloat(s.lon));
+                const slat = s.lat != null ? s.lat : s.stop_lat;
+                const slon = s.lon != null ? s.lon : s.stop_lon;
+                if (crowdUserCoords && slat != null && slon != null && !Number.isNaN(parseFloat(slat)) && !Number.isNaN(parseFloat(slon))) {
+                    const dk = haversineKm(crowdUserCoords.lat, crowdUserCoords.lon, parseFloat(slat), parseFloat(slon));
                     distSub = formatNearbyDistance(dk);
                 }
                 const metaParts = [s.commune, distSub].filter(Boolean);

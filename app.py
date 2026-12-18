@@ -260,6 +260,25 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_gtfs_st_trip ON gtfs_stop_times(trip_id)",
         "CREATE INDEX IF NOT EXISTS idx_gtfs_st_stop ON gtfs_stop_times(stop_id)",
         "CREATE INDEX IF NOT EXISTS idx_metro_schedule_arr ON metro_schedule(arrival_time)",
+        """CREATE TABLE IF NOT EXISTS ban_streets_31 (
+            id SERIAL PRIMARY KEY,
+            street_name TEXT NOT NULL,
+            postcode TEXT,
+            commune TEXT,
+            lat DOUBLE PRECISION NOT NULL,
+            lon DOUBLE PRECISION NOT NULL,
+            points_count INTEGER DEFAULT 1
+        )""" if USE_POSTGRES else """CREATE TABLE IF NOT EXISTS ban_streets_31 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            street_name TEXT NOT NULL,
+            postcode TEXT,
+            commune TEXT,
+            lat REAL NOT NULL,
+            lon REAL NOT NULL,
+            points_count INTEGER DEFAULT 1
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_ban_streets_31_name ON ban_streets_31(street_name)",
+        "CREATE INDEX IF NOT EXISTS idx_ban_streets_31_commune ON ban_streets_31(commune)",
     ]
     with _open_db_conn(timeout=15.0) as conn:
         c = conn.cursor()
@@ -792,6 +811,445 @@ def set_startup_progress(pct, msg=''):
     _STARTUP_STATE['progress'] = pct
     _STARTUP_STATE['message'] = msg
 
+
+import pathlib as _pathlib
+
+STREETS_31_FILE = os.path.join(DATA_DIR, "streets_31.csv")
+_STREETS_CACHE = {}
+_STREETS_CACHE_TTL_SEC = 60.0
+_STREETS_SYNC_LOCK = threading.Lock()
+_STREETS_SYNCED_SIG = None
+BAN_FILTER_VERSION = "tisseo_commune_tbl_v4"
+
+TISSEO_FALLBACK_BBOX = (43.35, 43.84, 1.12, 1.68)
+
+
+def _norm_commune_key(name):
+    s = remove_accents(name or "")
+    s = re.sub(r"['’`]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+_COMMUNE_STOPS_MEM = {"loaded_at": 0.0, "communes": set(), "counts": {}}
+
+
+def _ensure_commune_stops_table(conn):
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS tisseo_commune_stops (
+            commune_key TEXT PRIMARY KEY,
+            commune_label TEXT NOT NULL,
+            stops_count INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_tisseo_commune_stops_cnt ON tisseo_commune_stops(stops_count)")
+    conn.commit()
+
+
+def rebuild_tisseo_commune_stops(conn=None):
+    counts_by_key = {}
+    label_by_key = {}
+
+    def _collect(c_obj):
+        rows = c_obj.execute(
+            """SELECT commune,
+                      SUM(CASE WHEN COALESCE(location_type, '') != '1' THEN 1 ELSE 0 END) AS phys_cnt,
+                      COUNT(*) AS total_cnt
+               FROM stops_info
+               WHERE commune IS NOT NULL AND TRIM(commune) != ''
+               GROUP BY commune"""
+        ).fetchall()
+        for r in rows or []:
+            d = dict(r) if not isinstance(r, dict) else r
+            raw_c = _clean_spaces(d.get("commune") or "")
+            ck = _norm_commune_key(raw_c)
+            if not ck:
+                continue
+            cnt = int(d.get("phys_cnt") or 0) or int(d.get("total_cnt") or 0)
+            if cnt > 0:
+                counts_by_key[ck] = counts_by_key.get(ck, 0) + cnt
+                if ck not in label_by_key:
+                    label_by_key[ck] = raw_c
+
+    try:
+        if conn is not None:
+            _collect(conn.cursor())
+        else:
+            with _open_db_conn(timeout=10.0) as tmp_c:
+                _collect(tmp_c.cursor())
+    except Exception:
+        pass
+
+    if not counts_by_key and os.path.exists(STOPS_FILE):
+        try:
+            resolve_commune = _build_commune_resolver()
+            with open(STOPS_FILE, mode="r", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    if str(row.get("location_type") or "").strip() == "1":
+                        continue
+                    raw_c = _clean_spaces(resolve_commune(row.get("stop_lat", ""), row.get("stop_lon", "")))
+                    ck = _norm_commune_key(raw_c)
+                    if ck:
+                        counts_by_key[ck] = counts_by_key.get(ck, 0) + 1
+                        if ck not in label_by_key:
+                            label_by_key[ck] = raw_c
+        except Exception:
+            pass
+
+    rows_to_save = [
+        (ck, label_by_key.get(ck, ck), int(cnt))
+        for ck, cnt in sorted(counts_by_key.items(), key=lambda x: (-x[1], x[0]))
+    ]
+
+    def _write(c_obj):
+        _ensure_commune_stops_table(c_obj._conn if hasattr(c_obj, "_conn") else conn)
+        cur = c_obj.cursor()
+        cur.execute("DELETE FROM tisseo_commune_stops")
+        if rows_to_save:
+            cur.executemany(
+                "INSERT INTO tisseo_commune_stops (commune_key, commune_label, stops_count) VALUES (?, ?, ?)",
+                rows_to_save,
+            )
+        c_obj.commit()
+
+    try:
+        if conn is not None:
+            _write(conn)
+        else:
+            with _open_db_conn(timeout=15.0) as w_conn:
+                _write(w_conn)
+    except Exception as e:
+        logger.warning(f"[communes/db] Mise à jour tisseo_commune_stops ignorée: {e}")
+
+    _COMMUNE_STOPS_MEM["loaded_at"] = time.monotonic()
+    _COMMUNE_STOPS_MEM["communes"] = set(counts_by_key.keys())
+    _COMMUNE_STOPS_MEM["counts"] = counts_by_key
+    return counts_by_key
+
+
+def _get_tisseo_served_scope(conn=None):
+    now_m = time.monotonic()
+    if _COMMUNE_STOPS_MEM["counts"] and (now_m - _COMMUNE_STOPS_MEM["loaded_at"]) < 600.0:
+        return _COMMUNE_STOPS_MEM
+
+    counts = {}
+    try:
+        rows = query_db("SELECT commune_key, stops_count FROM tisseo_commune_stops")
+        for r in rows or []:
+            d = dict(r) if not isinstance(r, dict) else r
+            ck = (d.get("commune_key") or "").strip()
+            if ck:
+                counts[ck] = int(d.get("stops_count") or 0)
+    except Exception:
+        counts = {}
+
+    if not counts:
+        counts = rebuild_tisseo_commune_stops(conn=conn)
+    else:
+        _COMMUNE_STOPS_MEM["loaded_at"] = now_m
+        _COMMUNE_STOPS_MEM["communes"] = set(counts.keys())
+        _COMMUNE_STOPS_MEM["counts"] = counts
+
+    return _COMMUNE_STOPS_MEM
+
+
+def _commune_stops_count(commune_name):
+    ck = _norm_commune_key(commune_name)
+    if not ck:
+        return 0
+    scope = _get_tisseo_served_scope()
+    return int(scope["counts"].get(ck, 0))
+
+
+def _ensure_streets_table(conn):
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS ban_streets_31 (
+            id SERIAL PRIMARY KEY,
+            street_name TEXT NOT NULL,
+            postcode TEXT,
+            commune TEXT,
+            lat DOUBLE PRECISION NOT NULL,
+            lon DOUBLE PRECISION NOT NULL,
+            points_count INTEGER DEFAULT 1,
+            city_stops_count INTEGER DEFAULT 0
+        )
+    """ if USE_POSTGRES else """
+        CREATE TABLE IF NOT EXISTS ban_streets_31 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            street_name TEXT NOT NULL,
+            postcode TEXT,
+            commune TEXT,
+            lat REAL NOT NULL,
+            lon REAL NOT NULL,
+            points_count INTEGER DEFAULT 1,
+            city_stops_count INTEGER DEFAULT 0
+        )
+    """)
+    try:
+        if USE_POSTGRES:
+            has_cs = c.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='ban_streets_31' AND column_name='city_stops_count'"
+            ).fetchone()
+            if not has_cs:
+                c.execute("ALTER TABLE ban_streets_31 ADD COLUMN city_stops_count INTEGER DEFAULT 0")
+        else:
+            cols = [r["name"] for r in c.execute("PRAGMA table_info(ban_streets_31)").fetchall()]
+            if "city_stops_count" not in cols:
+                c.execute("ALTER TABLE ban_streets_31 ADD COLUMN city_stops_count INTEGER DEFAULT 0")
+    except Exception:
+        if USE_POSTGRES:
+            conn.rollback()
+            c = conn.cursor()
+    c.execute("CREATE INDEX IF NOT EXISTS idx_ban_streets_31_name ON ban_streets_31(street_name)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_ban_streets_31_commune ON ban_streets_31(commune)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_ban_streets_31_cstops ON ban_streets_31(city_stops_count)")
+    conn.commit()
+
+
+_STREETS_MEM_INDEX = {"rows": None, "sig": None}
+_STREETS_MEM_LOCK = threading.Lock()
+_STOPS_MEM_INDEX = {"stops": None, "routes_by_sid": None}
+_STOPS_MEM_LOCK = threading.Lock()
+
+
+def _invalidate_streets_mem_index():
+    # Garde l'index courant lisible pendant la reconstruction ; force le rafraîchissement au prochain build/warmup
+    with _STREETS_MEM_LOCK:
+        _STREETS_MEM_INDEX["sig"] = None
+
+
+def _invalidate_stops_mem_index():
+    # Garde l'index courant lisible pendant la reconstruction ; ne met pas None tant qu'un nouvel index n'est pas prêt
+    with _STOPS_MEM_LOCK:
+        _STOPS_MEM_INDEX["dirty"] = True
+
+
+def _get_streets_mem_rows():
+    sig = _STREETS_SYNCED_SIG
+    with _STREETS_MEM_LOCK:
+        if _STREETS_MEM_INDEX["rows"] is not None and _STREETS_MEM_INDEX["sig"] == sig:
+            return _STREETS_MEM_INDEX["rows"]
+
+    rows = query_db("""
+        SELECT street_name, postcode, commune, lat, lon, points_count,
+               COALESCE(city_stops_count, 0) AS city_stops_count
+        FROM ban_streets_31
+        WHERE street_name IS NOT NULL AND TRIM(street_name) != ''
+        ORDER BY
+            COALESCE(city_stops_count, 0) DESC,
+            COALESCE(points_count, 1) DESC,
+            street_name ASC
+    """) or []
+
+    scope = _get_tisseo_served_scope()
+    counts_map = scope["counts"]
+    built = []
+    for r in rows:
+        d = dict(r)
+        sname = (d.get("street_name") or "").strip()
+        if not sname:
+            continue
+        commune = (d.get("commune") or "").strip()
+        pts = int(d.get("points_count") or 1)
+        c_stops = int(d.get("city_stops_count") or counts_map.get(_norm_commune_key(commune), 0))
+        hay = f"{remove_accents(sname).lower()} {remove_accents(commune).lower()}".strip()
+        built.append((hay, {
+            "kind": "street",
+            "street_name": sname,
+            "label": sname,
+            "postcode": (d.get("postcode") or "").strip(),
+            "commune": commune,
+            "lat": d.get("lat"),
+            "lon": d.get("lon"),
+            "points_count": pts,
+            "_city_stops": c_stops,
+        }))
+
+    with _STREETS_MEM_LOCK:
+        _STREETS_MEM_INDEX["rows"] = built
+        _STREETS_MEM_INDEX["sig"] = _STREETS_SYNCED_SIG
+    return built
+
+
+def _get_stops_mem_index():
+    with _STOPS_MEM_LOCK:
+        if (
+            _STOPS_MEM_INDEX["stops"] is not None
+            and _STOPS_MEM_INDEX["routes_by_sid"] is not None
+            and not _STOPS_MEM_INDEX.get("dirty")
+        ):
+            return _STOPS_MEM_INDEX["stops"], _STOPS_MEM_INDEX["routes_by_sid"]
+
+    rows = query_db("""
+        SELECT stop_id, stop_name, stop_lat, stop_lon, commune, location_type
+        FROM stops_info
+        WHERE stop_name IS NOT NULL AND TRIM(stop_name) != ''
+        ORDER BY
+            CASE WHEN stop_id LIKE 'stop_area:%' THEN 0 ELSE 1 END,
+            stop_name ASC
+    """) or []
+
+    r_rows = query_db("""
+        SELECT DISTINCT sr.stop_id,
+               r.route_short_name,
+               COALESCE(r.route_color, 'e36c0a') AS route_color,
+               COALESCE(r.route_text_color, 'ffffff') AS route_text_color
+        FROM stop_routes sr
+        JOIN routes_info r ON sr.route_id = r.route_id
+        WHERE r.route_short_name IS NOT NULL AND TRIM(r.route_short_name) != ''
+        ORDER BY r.route_short_name ASC
+    """) or []
+
+    routes_by_sid = defaultdict(list)
+    for rr in r_rows:
+        rd = dict(rr)
+        rsid = rd.pop("stop_id", None)
+        if rsid:
+            routes_by_sid[rsid].append(rd)
+
+    built = []
+    for r in rows:
+        d = dict(r)
+        sid = d["stop_id"]
+        sname = (d["stop_name"] or "").strip()
+        if not sname:
+            continue
+        commune = (d.get("commune") or "").strip()
+        hay = f"{remove_accents(sname).lower()} {remove_accents(commune).lower()} {str(sid or '').lower()}".strip()
+        built.append((hay, {
+            "stop_id": sid,
+            "stop_name": sname,
+            "stop_lat": d["stop_lat"],
+            "stop_lon": d["stop_lon"],
+            "commune": commune,
+            "location_type": d.get("location_type") or "",
+        }))
+
+    routes_snapshot = dict(routes_by_sid)
+    with _STOPS_MEM_LOCK:
+        _STOPS_MEM_INDEX["stops"] = built
+        _STOPS_MEM_INDEX["routes_by_sid"] = routes_snapshot
+        _STOPS_MEM_INDEX["dirty"] = False
+    return built, routes_snapshot
+
+
+def sync_streets_31_to_db(force=False):
+    global _STREETS_SYNCED_SIG
+    csv_path = _pathlib.Path(STREETS_31_FILE)
+    if not csv_path.exists() or not csv_path.is_file():
+        with _open_db_conn(timeout=15.0) as conn:
+            _ensure_streets_table(conn)
+        return 0
+
+    _COMMUNE_STOPS_MEM["loaded_at"] = 0.0
+    scope = _get_tisseo_served_scope()
+    served_communes = scope["communes"]
+    stop_counts = scope["counts"]
+
+    try:
+        st = csv_path.stat()
+        sig = f"{BAN_FILTER_VERSION}:{len(served_communes)}:{sum(stop_counts.values())}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        sig = f"{BAN_FILTER_VERSION}:unknown"
+
+    with _STREETS_SYNC_LOCK:
+        with _open_db_conn(timeout=15.0) as conn:
+            _ensure_streets_table(conn)
+            cur = conn.cursor()
+            if not force and _STREETS_SYNCED_SIG == sig:
+                existing_cnt = _row_first(cur.execute("SELECT COUNT(*) FROM ban_streets_31").fetchone(), 0)
+                if existing_cnt > 0:
+                    return int(existing_cnt)
+
+            meta_row = cur.execute(
+                "SELECT value FROM gtfs_ingest_meta WHERE key = ?",
+                ("ban_streets_31",),
+            ).fetchone()
+            prev_sig = _row_first(meta_row, None)
+            existing_cnt = _row_first(cur.execute("SELECT COUNT(*) FROM ban_streets_31").fetchone(), 0)
+
+            if not force and prev_sig == sig and existing_cnt > 0:
+                _STREETS_SYNCED_SIG = sig
+                return int(existing_cnt)
+
+            rows_to_insert = []
+            skipped_out_of_network = 0
+            min_lat, max_lat, min_lon, max_lon = TISSEO_FALLBACK_BBOX
+
+            with open(csv_path, mode="r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f)
+                for r in reader:
+                    sname = _clean_spaces(r.get("street_name") or "")
+                    if not sname:
+                        continue
+                    try:
+                        lat = float(r.get("lat"))
+                        lon = float(r.get("lon"))
+                    except (TypeError, ValueError):
+                        continue
+                    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                        continue
+
+                    commune = _clean_spaces(r.get("commune") or "")
+                    ck = _norm_commune_key(commune)
+
+                    if served_communes:
+                        if ck not in served_communes:
+                            skipped_out_of_network += 1
+                            continue
+                        c_stops = int(stop_counts.get(ck, 0))
+                    else:
+                        if not (min_lat <= lat <= max_lat and min_lon <= lon <= max_lon):
+                            skipped_out_of_network += 1
+                            continue
+                        c_stops = 0
+
+                    postcode = (r.get("postcode") or "").strip()
+                    try:
+                        pts = max(1, int(float(r.get("points_count") or 1)))
+                    except (TypeError, ValueError):
+                        pts = 1
+                    rows_to_insert.append((sname, postcode, commune, lat, lon, pts, c_stops))
+
+            if not rows_to_insert:
+                return int(existing_cnt)
+
+            if not USE_POSTGRES:
+                cur.execute("BEGIN IMMEDIATE")
+            try:
+                cur.execute("DELETE FROM ban_streets_31")
+                cur.executemany(
+                    """INSERT INTO ban_streets_31
+                       (street_name, postcode, commune, lat, lon, points_count, city_stops_count)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    rows_to_insert,
+                )
+                if USE_POSTGRES:
+                    cur.execute(
+                        "INSERT INTO gtfs_ingest_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        ("ban_streets_31", sig),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO gtfs_ingest_meta (key, value) VALUES (?, ?)",
+                        ("ban_streets_31", sig),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+        _STREETS_SYNCED_SIG = sig
+        _STREETS_CACHE.clear()
+        _invalidate_streets_mem_index()
+        logger.info(
+            f"[ban/db] {len(rows_to_insert)} rues Tisséo importées dans ban_streets_31 "
+            f"({skipped_out_of_network} hors communes Tisséo ignorées, {len(served_communes)} communes desservies)."
+        )
+        return len(rows_to_insert)
+
+
 def load_static_data():
     init_db()
     set_startup_progress(35, "Ingestion GTFS en cours...")
@@ -859,6 +1317,7 @@ def _load_static_data_inner():
                     """, stops_data)
                 conn.commit()
                 logger.info("✔ Ingestion des stops terminée !")
+                rebuild_tisseo_commune_stops(conn)
             except Exception as e:
                 logger.error(f"Erreur lors de l'ingestion de stops.txt : {e}")
 
@@ -943,6 +1402,24 @@ def _load_static_data_inner():
         sync_metro_schedule_to_db(int(time.time()))
     except Exception as e:
         logger.warning(f"[startup] Sync métro ignorée: {e}")
+    try:
+        sync_streets_31_to_db(force=False)
+    except Exception as e:
+        logger.warning(f"[startup] Sync rues BAN 31 ignorée: {e}")
+    _invalidate_stops_mem_index()
+    def _bg_warmup_search_indexes():
+        try:
+            _w_idx_t0 = time.perf_counter()
+            _st_idx, _rt_idx = _get_stops_mem_index()
+            _rw_idx = _get_streets_mem_rows()
+            logger.info(
+                f"[startup] Index recherche mémoire prêts en arrière-plan "
+                f"({len(_st_idx)} arrêts, {len(_rw_idx)} rues) en {(time.perf_counter() - _w_idx_t0) * 1000:.0f} ms"
+            )
+        except Exception as e:
+            logger.warning(f"[startup] Pré-chauffage index recherche mémoire ignoré: {e}")
+
+    threading.Thread(target=_bg_warmup_search_indexes, name="tisseo-search-idx-warmup", daemon=True).start()
 
 def _parse_gtfs_rt_payload(conn, data):
     c = conn.cursor()
@@ -1249,6 +1726,7 @@ _STOP_GROUP_INDEX = {"loaded_at": 0.0, "by_id": {}, "by_raw": {}, "by_parent": {
 def _invalidate_stop_group_index():
     _GROUP_IDS_CACHE.clear()
     _STOP_GROUP_INDEX["loaded_at"] = 0.0
+    _invalidate_stops_mem_index()
 
 def _ensure_stop_group_index():
     now_m = time.monotonic()
@@ -1572,7 +2050,8 @@ def sync_metro_schedule_to_db(ref_ts=None):
         logger.info(f"[startup/metro] {len(rows_to_insert)} lignes metro en base ({day_key}) en {(time.perf_counter()-_sync_t0)*1000:.0f} ms")
         return len(rows_to_insert)
 
-_THEO_SCHEDULE_CACHE = {"meta": None, "events": []}
+from bisect import bisect_left, bisect_right
+_THEO_SCHEDULE_CACHE = {"meta": None, "events": [], "ts_list": [], "trip_stops": {}, "departures_by_stop": {}, "dep_ts_by_stop": {}}
 _THEO_SCHEDULE_LOCK = threading.Lock() if "threading" in globals() else __import__("threading").Lock()
 
 def _prewarm_theoretical_schedule_async():
@@ -1692,11 +2171,43 @@ def _load_theoretical_schedule_rows(start_ts, end_ts):
                         "source": "gtfs_static",
                     })
             all_ev.sort(key=lambda x: x["real_ts"])
+            theo_trip_stops = defaultdict(list)
+            theo_dep_by_stop = defaultdict(list)
+            for ev in all_ev:
+                theo_trip_stops[ev["trip_id"]].append(ev)
+                theo_dep_by_stop[ev["stop_id"]].append(ev)
+            for t_list in theo_trip_stops.values():
+                t_list.sort(key=lambda x: x["stop_sequence"])
+                for idx_s, ev in enumerate(t_list):
+                    ev["_idx"] = idx_s
+            theo_dep_ts_by_stop = {}
+            for sid_k, s_list in theo_dep_by_stop.items():
+                s_list.sort(key=lambda x: x["real_ts"])
+                theo_dep_ts_by_stop[sid_k] = [ev["real_ts"] for ev in s_list]
+
             _THEO_SCHEDULE_CACHE["meta"] = meta_key
             _THEO_SCHEDULE_CACHE["events"] = all_ev
+            _THEO_SCHEDULE_CACHE["ts_list"] = [e["real_ts"] for e in all_ev]
+            _THEO_SCHEDULE_CACHE["trip_stops"] = dict(theo_trip_stops)
+            _THEO_SCHEDULE_CACHE["departures_by_stop"] = dict(theo_dep_by_stop)
+            _THEO_SCHEDULE_CACHE["dep_ts_by_stop"] = theo_dep_ts_by_stop
 
         lo, hi = int(start_ts), int(end_ts)
-        return [dict(e) for e in _THEO_SCHEDULE_CACHE["events"] if lo <= e["real_ts"] <= hi]
+        events = _THEO_SCHEDULE_CACHE["events"]
+        ts_list = _THEO_SCHEDULE_CACHE.get("ts_list")
+        if ts_list is not None and len(ts_list) == len(events):
+            i0 = bisect_left(ts_list, lo)
+            i1 = bisect_right(ts_list, hi)
+            return [dict(e) for e in events[i0:i1]]
+        return [dict(e) for e in events if lo <= e["real_ts"] <= hi]
+
+def _get_theoretical_route_index(ref_ts):
+    _load_theoretical_schedule_rows(int(ref_ts), int(ref_ts))
+    return (
+        _THEO_SCHEDULE_CACHE.get("trip_stops") or {},
+        _THEO_SCHEDULE_CACHE.get("departures_by_stop") or {},
+        _THEO_SCHEDULE_CACHE.get("dep_ts_by_stop") or {},
+    )
 
 
 
@@ -1820,19 +2331,25 @@ def api_route():
         ORDER BY s.trip_id, s.stop_sequence ASC
     """, (depart_ts, horizon_ts))
 
-    _metro_extra = _load_metro_schedule_rows(depart_ts, horizon_ts)
-    if _metro_extra:
-        rows = list(rows) + _metro_extra
+    has_rt_rows = bool(rows)
+    _theo_loaded = False
+    dep_ts_by_stop = None
 
-    trip_stops = defaultdict(list)
-    departures_by_stop = defaultdict(list)
-
-    for ix in rows:
-        item = ix if isinstance(ix, dict) else {k: ix[k] for k in ix.keys()}
-        tid = item['trip_id']
-        item['_idx'] = len(trip_stops[tid])
-        trip_stops[tid].append(item)
-        departures_by_stop[item['stop_id']].append(item)
+    if (not has_rt_rows) or (depart_ts > now_ts + 5400):
+        trip_stops, departures_by_stop, dep_ts_by_stop = _get_theoretical_route_index(depart_ts)
+        _theo_loaded = True
+    else:
+        _metro_extra = _load_metro_schedule_rows(depart_ts, horizon_ts)
+        if _metro_extra:
+            rows = list(rows) + _metro_extra
+        trip_stops = defaultdict(list)
+        departures_by_stop = defaultdict(list)
+        for ix in rows:
+            item = ix if isinstance(ix, dict) else {k: ix[k] for k in ix.keys()}
+            tid = item['trip_id']
+            item['_idx'] = len(trip_stops[tid])
+            trip_stops[tid].append(item)
+            departures_by_stop[item['stop_id']].append(item)
 
     group_cache = {}
 
@@ -1883,7 +2400,16 @@ def api_route():
             max_dep = (depart_ts + t_max_dep_span) if is_first_leg else (earliest_ts + t_max_wait)
             raw_cands = []
             for g_sid in grp:
-                for st in departures_by_stop.get(g_sid, ()):
+                if dep_ts_by_stop is not None:
+                    ts_arr = dep_ts_by_stop.get(g_sid)
+                    if not ts_arr:
+                        continue
+                    i0 = bisect_left(ts_arr, earliest_ts)
+                    i1 = bisect_right(ts_arr, max_dep)
+                    cands_iter = departures_by_stop[g_sid][i0:i1]
+                else:
+                    cands_iter = departures_by_stop.get(g_sid, ())
+                for st in cands_iter:
                     if st['real_ts'] < earliest_ts or st['real_ts'] > max_dep:
                         continue
                     route_key = (st['route_name'] or st['route_id'] or '').strip()
@@ -2075,20 +2601,9 @@ def api_route():
         if solutions:
             break
 
-    if not solutions:
-        _theo_extra = _load_theoretical_schedule_rows(depart_ts, horizon_ts)
-        if _theo_extra:
-            trip_stops.clear()
-            departures_by_stop.clear()
-            for ix in (list(rows) + _theo_extra):
-                item = ix if isinstance(ix, dict) else {k: ix[k] for k in ix.keys()}
-                tid = item['trip_id']
-                item['_idx'] = len(trip_stops[tid])
-                trip_stops[tid].append(item)
-                departures_by_stop[item['stop_id']].append(item)
-            group_cache.clear()
-            for sid in departures_by_stop.keys():
-                group_cache[sid] = set(_GROUP_IDS_CACHE[sid]) if sid in _GROUP_IDS_CACHE else set(_resolve_stop_group_ids(sid) or [sid])
+    if not solutions and not _theo_loaded:
+        trip_stops, departures_by_stop, dep_ts_by_stop = _get_theoretical_route_index(depart_ts)
+        if trip_stops:
             solutions = _run_tier({
                 'name': 'theo_wide',
                 'window_sec': 240 * 60,
@@ -2725,6 +3240,116 @@ def api_stop_schedules(stop_id):
 _SEARCH_STOPS_CACHE = {}
 _SEARCH_STOPS_TTL_SEC = 60.0
 
+
+@app.route("/api/search_streets")
+def api_search_streets():
+    q = (request.args.get("q") or "").strip()
+    if len(remove_accents(q)) < 2:
+        return jsonify([])
+
+    q_norm = remove_accents(q)
+    now_m = time.monotonic()
+    hit = _STREETS_CACHE.get(q_norm)
+    if hit and (now_m - hit[0]) < _STREETS_CACHE_TTL_SEC:
+        resp = jsonify(hit[1])
+        resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+        return resp
+
+    q_words = [t for t in q_norm.split(" ") if t]
+    conds = ["street_name IS NOT NULL", "TRIM(street_name) != ''"]
+    params = []
+    for qw in q_words:
+        pat = f"%{qw}%"
+        conds.append("(NO_ACCENT(street_name) LIKE ? OR NO_ACCENT(commune) LIKE ?)")
+        params.extend([pat, pat])
+
+    try:
+        rows = query_db(f"""
+            SELECT street_name, postcode, commune, lat, lon, points_count,
+                   COALESCE(city_stops_count, 0) AS city_stops_count
+            FROM ban_streets_31
+            WHERE {" AND ".join(conds)}
+            ORDER BY
+                COALESCE(city_stops_count, 0) DESC,
+                COALESCE(points_count, 1) DESC,
+                street_name ASC
+            LIMIT 70
+        """, tuple(params))
+    except Exception:
+        rows = []
+
+    query_is_road_type_only = bool(q_words) and all(w in _ROAD_TYPE_WORDS for w in q_words)
+    scope = _get_tisseo_served_scope()
+    counts_map = scope["counts"]
+
+    scored = []
+    for r in rows or []:
+        d = dict(r)
+        sname = (d.get("street_name") or "").strip()
+        commune = (d.get("commune") or "").strip()
+        s_norm = remove_accents(sname)
+        c_norm = remove_accents(commune)
+        hay = f"{s_norm} {c_norm}".strip()
+        if q_words and not all(tok in hay for tok in q_words):
+            continue
+
+        s_words = [w for w in s_norm.split(" ") if w]
+        non_type_words = [w for w in s_words if w not in _ROAD_TYPE_WORDS]
+        matched_non_type = any(
+            (qw not in _ROAD_TYPE_WORDS) and any(nw.startswith(qw) or qw in nw for nw in non_type_words)
+            for qw in q_words
+        )
+
+        if query_is_road_type_only:
+            type_penalty = 2
+        elif not matched_non_type:
+            type_penalty = 1
+        else:
+            type_penalty = 0
+
+        non_type_str = " ".join(non_type_words)
+        if s_norm == q_norm or non_type_str == q_norm:
+            match_tier = 0
+        elif s_norm.startswith(q_norm) or non_type_str.startswith(q_norm):
+            match_tier = 1
+        elif any(w.startswith(q_norm) for w in non_type_words):
+            match_tier = 2
+        elif q_norm in s_norm:
+            match_tier = 3
+        else:
+            match_tier = 4
+
+        commune_mentioned = bool(
+            c_norm and any(
+                len(qw) >= 3 and qw in c_norm and not any(qw in sw for sw in s_words)
+                for qw in q_words
+            )
+        )
+        c_stops = int(d.get("city_stops_count") or counts_map.get(_norm_commune_key(commune), 0))
+        city_score = -1000000 if commune_mentioned else -c_stops
+        pts = int(d.get("points_count") or 1)
+
+        scored.append((type_penalty, match_tier, city_score, -pts, len(s_norm), {
+            "street_name": sname,
+            "postcode": (d.get("postcode") or "").strip(),
+            "commune": commune,
+            "lat": d.get("lat"),
+            "lon": d.get("lon"),
+            "points_count": pts,
+        }))
+
+    scored.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4]))
+    out = [item for _, _, _, _, _, item in scored[:15]]
+
+    if len(_STREETS_CACHE) > 1024:
+        _STREETS_CACHE.clear()
+    _STREETS_CACHE[q_norm] = (time.monotonic(), out)
+
+    resp = jsonify(out)
+    resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+    return resp
+
+
 @app.route("/api/search_stops")
 def api_search_stops():
     q = (request.args.get("q") or "").strip()
@@ -2737,26 +3362,100 @@ def api_search_stops():
         resp = jsonify(_sc_hit[1])
         resp.headers["X-Data-Updated-At"] = str(int(time.time()))
         return resp
-    like_pat = f"%{q}%"
-    rows = query_db("""
-        SELECT stop_id, stop_name, stop_lat, stop_lon, commune, location_type
-        FROM stops_info
-        WHERE stop_name IS NOT NULL AND TRIM(stop_name) != ''
-          AND (stop_name LIKE ? OR NO_ACCENT(stop_name) LIKE ? OR stop_id LIKE ?)
-        ORDER BY
-            CASE WHEN stop_id LIKE 'stop_area:%' THEN 0 ELSE 1 END,
-            CASE WHEN NO_ACCENT(stop_name) LIKE ? THEN 0 ELSE 1 END,
-            stop_name ASC
-        LIMIT 30
-    """, (like_pat, f"%{q_norm}%", like_pat, f"{q_norm}%"))
 
-    out = []
+    items = _collect_stop_search_items(q, q_norm)
+    if len(_SEARCH_STOPS_CACHE) > 1024:
+        _SEARCH_STOPS_CACHE.clear()
+    _SEARCH_STOPS_CACHE[q_norm] = (time.monotonic(), items)
+
+    resp = jsonify(items)
+    resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+    return resp
+
+
+_SEARCH_COMBINED_CACHE = {}
+_SEARCH_COMBINED_TTL_SEC = 60.0
+
+_ROAD_TYPE_WORDS = {
+    "route", "routes", "avenue", "avenues", "rue", "rues",
+    "boulevard", "boulevards", "bd", "av", "chemin", "chemins",
+    "impasse", "impasses", "allee", "allees", "place", "places",
+    "cours", "quai", "quais", "voie", "voies", "sentier", "sentiers",
+    "square", "passage", "rond", "point", "de", "du", "des", "la", "le", "les", "d", "l",
+}
+
+
+def _score_search_candidate(label, commune, q_norm, q_words, kind, weight=1, city_stops=0):
+    l_norm = remove_accents(label or "")
+    c_norm = remove_accents(commune or "")
+    hay = f"{l_norm} {c_norm}".strip()
+    if not l_norm:
+        return None
+    if q_words and not all(tok in hay for tok in q_words):
+        return None
+
+    l_words = [w for w in l_norm.split(" ") if w]
+    non_type_words = [w for w in l_words if w not in _ROAD_TYPE_WORDS]
+    non_type_str = " ".join(non_type_words)
+    query_is_road_type_only = bool(q_words) and all(w in _ROAD_TYPE_WORDS for w in q_words)
+    matched_non_type = any(
+        (qw not in _ROAD_TYPE_WORDS) and any(nw.startswith(qw) or qw in nw for nw in non_type_words)
+        for qw in q_words
+    )
+
+    if kind == "street":
+        if query_is_road_type_only:
+            type_penalty = 2
+        elif not matched_non_type:
+            type_penalty = 1
+        else:
+            type_penalty = 0
+    else:
+        type_penalty = 0
+
+    if l_norm == q_norm or (non_type_str and non_type_str == q_norm):
+        match_tier = 0
+    elif l_norm.startswith(q_norm) or (non_type_str and non_type_str.startswith(q_norm)):
+        match_tier = 1
+    elif any(w.startswith(q_norm) for w in non_type_words):
+        match_tier = 2
+    elif q_norm in l_norm:
+        match_tier = 3
+    else:
+        match_tier = 4
+
+    kind_bias = 0 if kind == "stop" else 1
+    commune_mentioned = bool(
+        c_norm and any(
+            len(qw) >= 3 and qw in c_norm and not any(qw in lw for lw in l_words)
+            for qw in q_words
+        )
+    )
+    city_score = -1000000 if commune_mentioned else -int(city_stops or 0)
+    pop_score = -min(int(weight or 1), 1000)
+    return (type_penalty, match_tier, kind_bias, city_score, pop_score, len(l_norm))
+def _collect_stop_search_items(q, q_norm):
+    q_words = [t for t in q_norm.lower().split(" ") if t]
+    indexed_stops, routes_by_sid = _get_stops_mem_index()
+
+    matched_rows = []
+    for hay, st_base in indexed_stops:
+        if not q_words or all(qw in hay for qw in q_words):
+            matched_rows.append(st_base)
+            if len(matched_rows) >= 25:
+                break
+
+    if not matched_rows:
+        return []
+
+    dedup_entries = []
     seen_by_key = {}
-    for r in rows:
-        d = dict(r)
+    all_grp_ids = set()
+
+    for d in matched_rows:
         sid = d["stop_id"]
-        sname = (d["stop_name"] or "").strip()
-        commune = (d.get("commune") or "").strip()
+        sname = d["stop_name"]
+        commune = d["commune"]
         dedup_key = (
             " ".join(remove_accents(sname).lower().split()),
             " ".join(remove_accents(commune).lower().split()),
@@ -2764,50 +3463,115 @@ def api_search_stops():
         grp_ids = list(_resolve_stop_group_ids(sid) or [sid])
         if sid not in grp_ids:
             grp_ids.append(sid)
-        ph = ",".join("?" for _ in grp_ids)
-        r_rows = query_db(f"""
-            SELECT DISTINCT r.route_short_name,
-                   COALESCE(r.route_color, 'e36c0a') AS route_color,
-                   COALESCE(r.route_text_color, 'ffffff') AS route_text_color
-            FROM stop_routes sr
-            JOIN routes_info r ON sr.route_id = r.route_id
-            WHERE sr.stop_id IN ({ph}) AND r.route_short_name IS NOT NULL AND TRIM(r.route_short_name) != ''
-            ORDER BY r.route_short_name ASC
-            LIMIT 12
-        """, tuple(grp_ids))
-        item_routes = [dict(rr) for rr in r_rows]
 
-        existing = seen_by_key.get(dedup_key)
-        if existing is not None:
-            known_shorts = {rt.get("route_short_name") for rt in existing["routes"]}
-            for rt in item_routes:
+        if dedup_key in seen_by_key:
+            seen_by_key[dedup_key]["grp_ids"].extend(grp_ids)
+        else:
+            entry = {
+                "kind": "stop",
+                "stop_id": sid,
+                "stop_name": sname,
+                "label": sname,
+                "lat": d["stop_lat"],
+                "lon": d["stop_lon"],
+                "commune": commune,
+                "location_type": d["location_type"],
+                "routes": [],
+                "grp_ids": list(grp_ids),
+            }
+            seen_by_key[dedup_key] = entry
+            dedup_entries.append(entry)
+        all_grp_ids.update(grp_ids)
+
+    items = []
+    for entry in dedup_entries:
+        known_shorts = set()
+        merged_routes = []
+        for gid in entry.pop("grp_ids", ()):
+            for rt in routes_by_sid.get(gid, ()):
                 sn = rt.get("route_short_name")
-                if sn and sn not in known_shorts and len(existing["routes"]) < 12:
-                    existing["routes"].append(rt)
+                if sn and sn not in known_shorts and len(merged_routes) < 12:
+                    merged_routes.append(rt)
                     known_shorts.add(sn)
-            continue
+        entry["routes"] = merged_routes
+        items.append(entry)
+    return items
 
-        entry = {
-            "stop_id": sid,
-            "stop_name": sname,
-            "lat": d["stop_lat"],
-            "lon": d["stop_lon"],
-            "commune": commune,
-            "location_type": d.get("location_type") or "",
-            "routes": item_routes,
-        }
-        seen_by_key[dedup_key] = entry
-        out.append(entry)
-        if len(out) >= 15:
-            break
 
-    if len(_SEARCH_STOPS_CACHE) > 1024:
-        _SEARCH_STOPS_CACHE.clear()
-    _SEARCH_STOPS_CACHE[q_norm] = (time.monotonic(), out)
-    resp = jsonify(out)
+def _collect_street_search_items(q, q_norm):
+    try:
+        q_words = [t for t in q_norm.lower().split(" ") if t]
+        indexed = _get_streets_mem_rows()
+        if not q_words:
+            return [dict(item) for _, item in indexed[:60]]
+        out = []
+        for hay, item in indexed:
+            if all(qw in hay for qw in q_words):
+                out.append(dict(item))
+                if len(out) >= 60:
+                    break
+        return out
+    except Exception:
+        return []
+
+
+@app.route("/api/search")
+def api_search():
+    q = (request.args.get("q") or "").strip()
+    q_norm = remove_accents(q)
+    if len(q_norm) < 2:
+        return jsonify([])
+
+    now_m = time.monotonic()
+    hit = _SEARCH_COMBINED_CACHE.get(q_norm)
+    if hit and (now_m - hit[0]) < _SEARCH_COMBINED_TTL_SEC:
+        resp = jsonify(hit[1])
+        resp.headers["X-Data-Updated-At"] = str(int(time.time()))
+        return resp
+
+    q_words = [t for t in q_norm.split(" ") if t]
+    scope = _get_tisseo_served_scope()
+    counts_map = scope["counts"]
+    ranked = []
+
+    for st in _collect_stop_search_items(q, q_norm):
+        c_stops = int(counts_map.get(_norm_commune_key(st.get("commune")), 0))
+        score = _score_search_candidate(
+            st.get("stop_name"),
+            st.get("commune"),
+            q_norm,
+            q_words,
+            "stop",
+            weight=len(st.get("routes") or []) * 40 + 20,
+            city_stops=c_stops,
+        )
+        if score is not None:
+            ranked.append((score, st))
+
+    for rw in _collect_street_search_items(q, q_norm):
+        cs = rw.pop("_city_stops", 0)
+        score = _score_search_candidate(
+            rw.get("street_name"),
+            rw.get("commune"),
+            q_norm,
+            q_words,
+            "street",
+            weight=rw.get("points_count") or 1,
+            city_stops=cs,
+        )
+        if score is not None:
+            ranked.append((score, rw))
+
+    ranked.sort(key=lambda pair: pair[0])
+    combined = [item for _, item in ranked[:20]]
+
+    if len(_SEARCH_COMBINED_CACHE) > 1024:
+        _SEARCH_COMBINED_CACHE.clear()
+    _SEARCH_COMBINED_CACHE[q_norm] = (time.monotonic(), combined)
+
+    resp = jsonify(combined)
     resp.headers["X-Data-Updated-At"] = str(int(time.time()))
     return resp
-
 
 @app.route("/api/admin/refresh_static", methods=["POST"])
 def api_admin_refresh_static():
@@ -2820,18 +3584,27 @@ def api_admin_refresh_static():
     with _THEO_SCHEDULE_LOCK:
         _THEO_SCHEDULE_CACHE["meta"] = None
         _THEO_SCHEDULE_CACHE["events"] = []
+        _THEO_SCHEDULE_CACHE["ts_list"] = []
+        _THEO_SCHEDULE_CACHE["trip_stops"] = {}
+        _THEO_SCHEDULE_CACHE["departures_by_stop"] = {}
+        _THEO_SCHEDULE_CACHE["dep_ts_by_stop"] = {}
     _ROUTE_RESULT_CACHE.clear()
     _STOP_ROUTES_CACHE.clear()
     _STOP_SCHED_CACHE.clear()
     _SEARCH_STOPS_CACHE.clear()
+    _invalidate_stops_mem_index()
     _DBG_CHECK_CACHE.clear()
     _DBG_STOPS_CACHE.clear()
+    _STREETS_CACHE.clear()
+    _invalidate_streets_mem_index()
+    _SEARCH_COMBINED_CACHE.clear()
 
     with _rt_update_lock:
         init_db()
         with _open_db_conn() as gtfs_conn:
             sync_gtfs_files_to_db(gtfs_conn)
         load_static_data()
+        sync_streets_31_to_db(force=True)
         _static_loaded = True
 
     return jsonify({
@@ -2925,30 +3698,36 @@ def _ensure_crowd_alerts_table():
 
 
 def _ensure_crowd_alert_stats_table():
-    with get_db() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS crowd_alert_stats (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                bucket_hour INTEGER NOT NULL,
-                event_type TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT 'outage',
-                mode TEXT,
-                line TEXT,
-                stop_id TEXT,
-                stop_name TEXT,
-                delta INTEGER NOT NULL DEFAULT 1
-            )
-            """
+    ddl = """
+        CREATE TABLE IF NOT EXISTS crowd_alert_stats (
+            id SERIAL PRIMARY KEY,
+            bucket_hour BIGINT NOT NULL,
+            event_type TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'outage',
+            mode TEXT,
+            line TEXT,
+            stop_id TEXT,
+            stop_name TEXT,
+            delta INTEGER NOT NULL DEFAULT 1
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_crowd_stats_bucket ON crowd_alert_stats(bucket_hour)"
+    """ if USE_POSTGRES else """
+        CREATE TABLE IF NOT EXISTS crowd_alert_stats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bucket_hour INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'outage',
+            mode TEXT,
+            line TEXT,
+            stop_id TEXT,
+            stop_name TEXT,
+            delta INTEGER NOT NULL DEFAULT 1
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_crowd_stats_line_cat ON crowd_alert_stats(line, category)"
-        )
+    """
+    with _open_db_conn(timeout=10.0) as conn:
+        conn.execute(ddl)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_crowd_stats_bucket ON crowd_alert_stats(bucket_hour)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_crowd_stats_line_cat ON crowd_alert_stats(line, category)")
         conn.commit()
-
 
 def _record_crowd_stat(now_ts, event_type, category="outage", mode=None, line=None, stop_id=None, stop_name=None, delta=1):
     try:
@@ -2957,7 +3736,7 @@ def _record_crowd_stat(now_ts, event_type, category="outage", mode=None, line=No
         cat = str(category or "outage").strip().lower()
         if cat not in ("outage", "skipped_stop", "pmr_access"):
             cat = "outage"
-        with get_db() as conn:
+        with _open_db_conn(timeout=10.0) as conn:
             conn.execute(
                 """
                 INSERT INTO crowd_alert_stats
