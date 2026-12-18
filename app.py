@@ -1,24 +1,23 @@
+import csv
+import fcntl
 import json
+import logging
+import math
 import os
 import pathlib
+import re
+import sqlite3
+import threading
+import time
+import unicodedata
 import urllib.parse
 import urllib.request
-from urllib.parse import quote as _url_quote
-import re
-import os
-import time
-import fcntl
-import threading
-import requests
-import json
-import sqlite3
-import logging
-import csv
-import math
-from collections import defaultdict, Counter
+from collections import Counter, defaultdict
 from datetime import datetime
-from flask import Flask, jsonify, render_template, request, send_from_directory, send_file
-import unicodedata
+from urllib.parse import quote as _url_quote
+
+import requests
+from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
 
 def remove_accents(input_str):
     if not input_str:
@@ -48,7 +47,6 @@ os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TMP_DIR, exist_ok=True)
 
 CACHE_FILE = os.path.join(TMP_DIR, "gtfs_cache.json")
-os.makedirs(TMP_DIR, exist_ok=True)
 DB_FILE = os.path.join(TMP_DIR, "tisseo.db")
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
@@ -56,6 +54,28 @@ USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
 if USE_POSTGRES:
     import psycopg2
     from psycopg2.extras import RealDictCursor, execute_batch
+    from psycopg2.pool import ThreadedConnectionPool
+
+_PG_POOL = None
+_PG_POOL_PID = None
+_PG_POOL_LOCK = threading.Lock()
+
+def _get_pg_pool(timeout=10.0):
+    global _PG_POOL, _PG_POOL_PID
+    pid = os.getpid()
+    if _PG_POOL is not None and _PG_POOL_PID == pid:
+        return _PG_POOL
+    with _PG_POOL_LOCK:
+        if _PG_POOL is not None and _PG_POOL_PID == pid:
+            return _PG_POOL
+        _PG_POOL = ThreadedConnectionPool(
+            minconn=1,
+            maxconn=int(os.environ.get("PG_POOL_MAX", 12)),
+            dsn=DATABASE_URL,
+            connect_timeout=max(5, int(timeout)),
+        )
+        _PG_POOL_PID = pid
+        return _PG_POOL
 
 class _DBCursor:
     def __init__(self, cur):
@@ -91,8 +111,10 @@ class _DBCursor:
         return iter(self._cur)
 
 class _DBConn:
-    def __init__(self, raw_conn):
+    def __init__(self, raw_conn, pool=None):
         self._conn = raw_conn
+        self._pool = pool
+        self._released = False
     def cursor(self):
         if USE_POSTGRES:
             return _DBCursor(self._conn.cursor(cursor_factory=RealDictCursor))
@@ -105,7 +127,25 @@ class _DBConn:
     def rollback(self):
         self._conn.rollback()
     def close(self):
-        self._conn.close()
+        if self._released:
+            return
+        self._released = True
+        if self._pool is not None:
+            try:
+                is_closed = bool(getattr(self._conn, "closed", 0))
+                if not is_closed:
+                    try:
+                        self._conn.rollback()
+                    except Exception:
+                        is_closed = True
+                self._pool.putconn(self._conn, close=is_closed)
+            except Exception:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+        else:
+            self._conn.close()
     def __enter__(self):
         return self
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -115,7 +155,7 @@ class _DBConn:
             else:
                 self._conn.commit()
         finally:
-            self._conn.close()
+            self.close()
         return False
 
 
@@ -131,9 +171,10 @@ def _row_first(row, default=0):
 
 def _open_db_conn(timeout=10.0):
     if USE_POSTGRES:
-        conn = psycopg2.connect(DATABASE_URL, connect_timeout=max(5, int(timeout)))
+        pool = _get_pg_pool(timeout=timeout)
+        conn = pool.getconn()
         conn.autocommit = False
-        return _DBConn(conn)
+        return _DBConn(conn, pool=pool)
     conn = sqlite3.connect(DB_FILE, timeout=timeout)
     conn.row_factory = sqlite3.Row
     return _DBConn(conn)
@@ -812,8 +853,6 @@ def set_startup_progress(pct, msg=''):
     _STARTUP_STATE['message'] = msg
 
 
-import pathlib as _pathlib
-
 STREETS_31_FILE = os.path.join(DATA_DIR, "streets_31.csv")
 _STREETS_CACHE = {}
 _STREETS_CACHE_TTL_SEC = 60.0
@@ -1136,7 +1175,7 @@ def _get_stops_mem_index():
 
 def sync_streets_31_to_db(force=False):
     global _STREETS_SYNCED_SIG
-    csv_path = _pathlib.Path(STREETS_31_FILE)
+    csv_path = pathlib.Path(STREETS_31_FILE)
     if not csv_path.exists() or not csv_path.is_file():
         with _open_db_conn(timeout=15.0) as conn:
             _ensure_streets_table(conn)
@@ -1437,6 +1476,22 @@ def _parse_gtfs_rt_payload(conn, data):
     seen_alert_ids = set()
     seen_trip_ids = set()
 
+    trip_dir_map = {}
+    stop_name_map = {}
+    try:
+        for r in c.execute("SELECT trip_id, direction_id FROM trip_directions WHERE direction_id IS NOT NULL").fetchall():
+            tid_k = r["trip_id"] if isinstance(r, dict) else r[0]
+            did_v = r["direction_id"] if isinstance(r, dict) else r[1]
+            if tid_k and did_v is not None:
+                trip_dir_map[str(tid_k)] = str(did_v).strip()
+        for r in c.execute("SELECT stop_id, stop_name FROM stops_info WHERE stop_name IS NOT NULL").fetchall():
+            sid_k = r["stop_id"] if isinstance(r, dict) else r[0]
+            sn_v = r["stop_name"] if isinstance(r, dict) else r[1]
+            if sid_k and sn_v:
+                stop_name_map[str(sid_k)] = str(sn_v)
+    except Exception:
+        pass
+
     for entity in entities:
         if not isinstance(entity, dict):
             continue
@@ -1471,10 +1526,7 @@ def _parse_gtfs_rt_payload(conn, data):
             rt_dir = trip_info.get('direction_id')
             direction_id = str(rt_dir).strip() if rt_dir is not None and str(rt_dir).strip() != '' else ''
             if not direction_id:
-                res_dir = c.execute("SELECT direction_id FROM trip_directions WHERE trip_id = ?", (trip_id,)).fetchone()
-                val_dir = _row_first(res_dir, None)
-                if val_dir is not None:
-                    direction_id = str(val_dir).strip()
+                direction_id = trip_dir_map.get(trip_id, '')
 
             raw_updates = tu.get('stop_time_update')
             stop_updates = raw_updates if isinstance(raw_updates, list) else []
@@ -1482,12 +1534,7 @@ def _parse_gtfs_rt_payload(conn, data):
             if stop_updates and isinstance(stop_updates[-1], dict):
                 last_stop_id = str(stop_updates[-1].get('stop_id') or '')
 
-            last_stop_name = "Terminus inconnu"
-            if last_stop_id:
-                res = c.execute("SELECT stop_name FROM stops_info WHERE stop_id = ?", (last_stop_id,)).fetchone()
-                val_name = _row_first(res, None)
-                if val_name:
-                    last_stop_name = str(val_name)
+            last_stop_name = stop_name_map.get(last_stop_id, "Terminus inconnu") if last_stop_id else "Terminus inconnu"
 
             parsed_trips.append((trip_id, route_id, vehicle_id, last_stop_name, direction_id))
 
@@ -1592,8 +1639,6 @@ def check_and_update_data():
             init_db()
             load_static_data()
             _static_loaded = True
-        else:
-            init_db()
 
         current_time = time.time()
         cache_fresh = os.path.exists(CACHE_FILE) and (current_time - os.path.getmtime(CACHE_FILE) < CACHE_DURATION)
@@ -2051,7 +2096,7 @@ def sync_metro_schedule_to_db(ref_ts=None):
         return len(rows_to_insert)
 
 from bisect import bisect_left, bisect_right
-_THEO_SCHEDULE_CACHE = {"meta": None, "events": [], "ts_list": [], "trip_stops": {}, "departures_by_stop": {}, "dep_ts_by_stop": {}}
+_THEO_SCHEDULE_CACHE = {"meta": None, "count": 0, "trip_stops": {}, "departures_by_stop": {}, "dep_ts_by_stop": {}}
 _THEO_SCHEDULE_LOCK = threading.Lock() if "threading" in globals() else __import__("threading").Lock()
 
 def _prewarm_theoretical_schedule_async():
@@ -2070,7 +2115,7 @@ def _prewarm_theoretical_schedule_async():
             t0 = time.perf_counter()
             now_ref = int(time.time())
             _load_theoretical_schedule_rows(now_ref, now_ref + 60)
-            cnt = len(_THEO_SCHEDULE_CACHE.get("events") or [])
+            cnt = int(_THEO_SCHEDULE_CACHE.get("count") or 0)
             logger.info(f"[startup/theo] Cache horaires theoriques prechauffe ({cnt} passages) en {(time.perf_counter()-t0)*1000:.0f} ms")
         except Exception as exc:
             logger.warning(f"[startup/theo] Echec prechauffage cache theorique : {exc}")
@@ -2186,20 +2231,11 @@ def _load_theoretical_schedule_rows(start_ts, end_ts):
                 theo_dep_ts_by_stop[sid_k] = [ev["real_ts"] for ev in s_list]
 
             _THEO_SCHEDULE_CACHE["meta"] = meta_key
-            _THEO_SCHEDULE_CACHE["events"] = all_ev
-            _THEO_SCHEDULE_CACHE["ts_list"] = [e["real_ts"] for e in all_ev]
+            _THEO_SCHEDULE_CACHE["count"] = len(all_ev)
             _THEO_SCHEDULE_CACHE["trip_stops"] = dict(theo_trip_stops)
             _THEO_SCHEDULE_CACHE["departures_by_stop"] = dict(theo_dep_by_stop)
             _THEO_SCHEDULE_CACHE["dep_ts_by_stop"] = theo_dep_ts_by_stop
-
-        lo, hi = int(start_ts), int(end_ts)
-        events = _THEO_SCHEDULE_CACHE["events"]
-        ts_list = _THEO_SCHEDULE_CACHE.get("ts_list")
-        if ts_list is not None and len(ts_list) == len(events):
-            i0 = bisect_left(ts_list, lo)
-            i1 = bisect_right(ts_list, hi)
-            return [dict(e) for e in events[i0:i1]]
-        return [dict(e) for e in events if lo <= e["real_ts"] <= hi]
+        return []
 
 def _get_theoretical_route_index(ref_ts):
     _load_theoretical_schedule_rows(int(ref_ts), int(ref_ts))
@@ -2307,37 +2343,43 @@ def api_route():
             return None
         return _haversine_km(coords_map[sid][0], coords_map[sid][1], dest_coords[0], dest_coords[1])
 
-    rows = query_db("""
-        SELECT s.trip_id,
-               s.stop_sequence,
-               s.stop_id,
-               COALESCE(si.stop_name, 'Arrêt ' || REPLACE(s.stop_id, 'stop_point:', '')) as stop_name,
-               s.arrival_time,
-               COALESCE(s.delay, 0) as delay,
-               (s.arrival_time + COALESCE(s.delay, 0)) as real_ts,
-               t.route_id,
-               t.last_stop_name,
-               COALESCE(t.direction_id, '') as direction_id,
-               COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) as route_name,
-               COALESCE(r.route_color, 'e36c0a') as route_color,
-               COALESCE(r.route_text_color, 'ffffff') as route_text_color
-        FROM stops s
-        JOIN trips t ON s.trip_id = t.trip_id
-        LEFT JOIN routes_info r ON t.route_id = r.route_id
-        LEFT JOIN stops_info si ON s.stop_id = si.stop_id
-        WHERE s.arrival_time > 0
-          AND (s.arrival_time + COALESCE(s.delay, 0)) >= ?
-          AND (s.arrival_time + COALESCE(s.delay, 0)) <= ?
-        ORDER BY s.trip_id, s.stop_sequence ASC
-    """, (depart_ts, horizon_ts))
-
-    has_rt_rows = bool(rows)
     _theo_loaded = False
     dep_ts_by_stop = None
+    rows = []
 
-    if (not has_rt_rows) or (depart_ts > now_ts + 5400):
+    if depart_ts > now_ts + 5400:
         trip_stops, departures_by_stop, dep_ts_by_stop = _get_theoretical_route_index(depart_ts)
         _theo_loaded = True
+    else:
+        rows = query_db("""
+            SELECT s.trip_id,
+                   s.stop_sequence,
+                   s.stop_id,
+                   COALESCE(si.stop_name, 'Arrêt ' || REPLACE(s.stop_id, 'stop_point:', '')) as stop_name,
+                   s.arrival_time,
+                   COALESCE(s.delay, 0) as delay,
+                   (s.arrival_time + COALESCE(s.delay, 0)) as real_ts,
+                   t.route_id,
+                   t.last_stop_name,
+                   COALESCE(t.direction_id, '') as direction_id,
+                   COALESCE(r.route_short_name, REPLACE(t.route_id, 'line:', '')) as route_name,
+                   COALESCE(r.route_color, 'e36c0a') as route_color,
+                   COALESCE(r.route_text_color, 'ffffff') as route_text_color
+            FROM stops s
+            JOIN trips t ON s.trip_id = t.trip_id
+            LEFT JOIN routes_info r ON t.route_id = r.route_id
+            LEFT JOIN stops_info si ON s.stop_id = si.stop_id
+            WHERE s.arrival_time > 0
+              AND (s.arrival_time + COALESCE(s.delay, 0)) >= ?
+              AND (s.arrival_time + COALESCE(s.delay, 0)) <= ?
+            ORDER BY s.trip_id, s.stop_sequence ASC
+        """, (depart_ts, horizon_ts))
+        if not rows:
+            trip_stops, departures_by_stop, dep_ts_by_stop = _get_theoretical_route_index(depart_ts)
+            _theo_loaded = True
+
+    if _theo_loaded:
+        pass
     else:
         _metro_extra = _load_metro_schedule_rows(depart_ts, horizon_ts)
         if _metro_extra:
@@ -2458,16 +2500,20 @@ def api_route():
             return picked
 
         tier_sols = []
+        best_sol_arr = None
         best_arr_by_grp_tr = {}
         heap_seq = 0
         pq = []
         t_start = time.perf_counter()
 
         def _record_sol(next_legs):
+            nonlocal best_sol_arr
             first_dep = next_legs[0]['dep_ts']
             final_arr = next_legs[-1]['arr_ts']
             if (final_arr - first_dep) > t_win_sec:
                 return
+            if best_sol_arr is None or final_arr < best_sol_arr:
+                best_sol_arr = final_arr
             duration_sec = max(0, final_arr - first_dep)
             transfers_count = len(next_legs) - 1
             signature = tuple(
@@ -2540,6 +2586,8 @@ def api_route():
         expansions = 0
         while pq:
             if expansions >= t_max_exp or (time.perf_counter() - t_start) >= t_budget:
+                break
+            if best_sol_arr is not None and pq[0][0] > best_sol_arr + 1200:
                 break
             _, _, curr_stop, earliest_ts, legs, visited, used_routes = heapq.heappop(pq)
             tr_so_far = len(legs) - 1
@@ -2718,7 +2766,7 @@ if os.environ.get("GUNICORN_PRELOAD") == "1":
     _now_warm = int(time.time())
     try:
         _load_theoretical_schedule_rows(_now_warm, _now_warm + 60)
-        logger.info(f"[startup/theo] Cache horaires theoriques prechauffe ({len(_THEO_SCHEDULE_CACHE.get('events') or [])} passages) dans le master")
+        logger.info(f"[startup/theo] Cache horaires theoriques prechauffe ({int(_THEO_SCHEDULE_CACHE.get('count') or 0)} passages) dans le master")
     except Exception as _e:
         logger.warning(f"[startup/theo] Prechauffage master ignore: {_e}")
 else:
@@ -2732,6 +2780,7 @@ def index():
 import hashlib
 
 def _serve_cached_web_asset(rel_filename, mimetype, max_age=86400):
+    import gzip
     base_dir = pathlib.Path(__file__).resolve().parent
     target = None
     for folder in (base_dir, base_dir / "static", base_dir / "templates"):
@@ -2747,22 +2796,30 @@ def _serve_cached_web_asset(rel_filename, mimetype, max_age=86400):
     except OSError:
         cur_mtime = 0
     cache_entry = MINIFIED_ASSET_CACHE.get(str(target))
-    if isinstance(cache_entry, tuple) and len(cache_entry) == 2 and cache_entry[0] == cur_mtime:
-        body_bytes = cache_entry[1].encode("utf-8")
+    if isinstance(cache_entry, tuple) and len(cache_entry) == 4 and cache_entry[0] == cur_mtime:
+        _, body_bytes, gz_bytes, etag = cache_entry
     else:
         raw_txt = target.read_text(encoding="utf-8")
         out_txt = _minify_css_text(raw_txt) if target.suffix.lower() == ".css" else raw_txt
-        MINIFIED_ASSET_CACHE[str(target)] = (cur_mtime, out_txt)
         body_bytes = out_txt.encode("utf-8")
+        gz_cand = gzip.compress(body_bytes, compresslevel=6) if len(body_bytes) >= 500 else None
+        gz_bytes = gz_cand if (gz_cand is not None and len(gz_cand) < len(body_bytes)) else None
+        etag = '"' + hashlib.md5(body_bytes).hexdigest() + '"'
+        MINIFIED_ASSET_CACHE[str(target)] = (cur_mtime, body_bytes, gz_bytes, etag)
 
-    etag = '"' + hashlib.md5(body_bytes).hexdigest() + '"'
     if request.headers.get("If-None-Match") == etag:
         resp_304 = app.response_class(status=304)
         resp_304.headers["ETag"] = etag
         resp_304.headers["Cache-Control"] = f"public, max-age={max_age}"
         return resp_304
 
-    resp = app.response_class(body_bytes, status=200, mimetype=mimetype)
+    accept_enc = request.headers.get("Accept-Encoding", "")
+    if gz_bytes is not None and "gzip" in accept_enc.lower():
+        resp = app.response_class(gz_bytes, status=200, mimetype=mimetype)
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Vary"] = "Accept-Encoding"
+    else:
+        resp = app.response_class(body_bytes, status=200, mimetype=mimetype)
     resp.headers["ETag"] = etag
     resp.headers["Cache-Control"] = f"public, max-age={max_age}"
     return resp
@@ -2876,23 +2933,27 @@ def api_stop_routes(stop_id):
         WHERE sr.stop_id IN ({ph})
         ORDER BY r.route_type ASC, r.route_short_name ASC
     """, tuple(grp_ids))
+    dirs_by_route = defaultdict(list)
+    rids = [r["route_id"] for r in rows if r.get("route_id")]
+    if rids:
+        rph = ",".join("?" for _ in rids)
+        try:
+            drows = query_db(f"""
+                SELECT route_id, dir_key, headsign, SUM(trip_count) AS cnt
+                FROM stop_route_directions
+                WHERE stop_id IN ({ph}) AND route_id IN ({rph})
+                GROUP BY route_id, dir_key, headsign
+                ORDER BY route_id ASC, cnt DESC
+            """, tuple(grp_ids) + tuple(rids))
+            for x in drows or []:
+                if x["headsign"] and len(dirs_by_route[x["route_id"]]) < 2:
+                    dirs_by_route[x["route_id"]].append({"dir_key": x["dir_key"], "label": x["headsign"]})
+        except Exception:
+            pass
     out = []
     for r in rows:
         d = dict(r)
-        dirs = []
-        try:
-            drows = query_db(f"""
-                SELECT dir_key, headsign, SUM(trip_count) AS cnt
-                FROM stop_route_directions
-                WHERE stop_id IN ({ph}) AND route_id = ?
-                GROUP BY dir_key, headsign
-                ORDER BY cnt DESC
-                LIMIT 2
-            """, (*grp_ids, d["route_id"]))
-            dirs = [{"dir_key": x["dir_key"], "label": x["headsign"]} for x in drows if x["headsign"]]
-        except Exception:
-            dirs = []
-        d["directions"] = dirs
+        d["directions"] = dirs_by_route.get(d["route_id"], [])
         out.append(d)
     if len(_STOP_ROUTES_CACHE) > 2048:
         _STOP_ROUTES_CACHE.clear()
@@ -2995,27 +3056,27 @@ def _compute_next_theoretical_by_route(grp_ids):
         try:
             st_rows = query_db(f"""
                 SELECT gt.route_id,
-                       COALESCE(gst.arrival_sec, gst.departure_sec) AS sec_val
+                       MIN(COALESCE(gst.arrival_sec, gst.departure_sec)) AS min_all,
+                       MIN(CASE WHEN COALESCE(gst.arrival_sec, gst.departure_sec) >= ?
+                                THEN COALESCE(gst.arrival_sec, gst.departure_sec) END) AS min_later
                 FROM gtfs_stop_times gst
                 JOIN gtfs_trips gt ON gst.trip_id = gt.trip_id
                 WHERE gst.stop_id IN ({ph})
                   AND gt.route_id IN ({mrph})
                   AND COALESCE(gst.arrival_sec, gst.departure_sec) IS NOT NULL
-            """, tuple(grp_ids) + tuple(missing_rids))
+                GROUP BY gt.route_id
+            """, (now_sec,) + tuple(grp_ids) + tuple(missing_rids))
         except Exception:
             st_rows = []
 
         for row in (st_rows or []):
             rid = row["route_id"]
-            sec = row["sec_val"]
-            if rid is None or sec is None:
+            if rid is None:
                 continue
-            sec_int = int(sec)
-            if rid not in earliest_min or sec_int < earliest_min[rid]:
-                earliest_min[rid] = sec_int
-            if sec_int >= now_sec:
-                if rid not in later_min or sec_int < later_min[rid]:
-                    later_min[rid] = sec_int
+            if row["min_all"] is not None:
+                earliest_min[rid] = int(row["min_all"])
+            if row["min_later"] is not None:
+                later_min[rid] = int(row["min_later"])
 
     out = []
     seen_route_names = set()
@@ -3256,25 +3317,21 @@ def api_search_streets():
         return resp
 
     q_words = [t for t in q_norm.split(" ") if t]
-    conds = ["street_name IS NOT NULL", "TRIM(street_name) != ''"]
-    params = []
-    for qw in q_words:
-        pat = f"%{qw}%"
-        conds.append("(NO_ACCENT(street_name) LIKE ? OR NO_ACCENT(commune) LIKE ?)")
-        params.extend([pat, pat])
-
+    rows = []
     try:
-        rows = query_db(f"""
-            SELECT street_name, postcode, commune, lat, lon, points_count,
-                   COALESCE(city_stops_count, 0) AS city_stops_count
-            FROM ban_streets_31
-            WHERE {" AND ".join(conds)}
-            ORDER BY
-                COALESCE(city_stops_count, 0) DESC,
-                COALESCE(points_count, 1) DESC,
-                street_name ASC
-            LIMIT 70
-        """, tuple(params))
+        for hay, item in _get_streets_mem_rows():
+            if not q_words or all(qw in hay for qw in q_words):
+                rows.append({
+                    "street_name": item["street_name"],
+                    "postcode": item["postcode"],
+                    "commune": item["commune"],
+                    "lat": item["lat"],
+                    "lon": item["lon"],
+                    "points_count": item["points_count"],
+                    "city_stops_count": item.get("_city_stops", 0),
+                })
+                if len(rows) >= 70:
+                    break
     except Exception:
         rows = []
 
@@ -3583,11 +3640,14 @@ def api_admin_refresh_static():
     _METRO_WIN_CACHE.clear()
     with _THEO_SCHEDULE_LOCK:
         _THEO_SCHEDULE_CACHE["meta"] = None
-        _THEO_SCHEDULE_CACHE["events"] = []
-        _THEO_SCHEDULE_CACHE["ts_list"] = []
+        _THEO_SCHEDULE_CACHE["count"] = 0
         _THEO_SCHEDULE_CACHE["trip_stops"] = {}
         _THEO_SCHEDULE_CACHE["departures_by_stop"] = {}
         _THEO_SCHEDULE_CACHE["dep_ts_by_stop"] = {}
+    _STOPS_GEO_CACHE["payload_bytes"] = None
+    _STOPS_GEO_CACHE["gz_bytes"] = None
+    _STOPS_GEO_CACHE["etag"] = None
+    _ROUTE_COLORS_CACHE["map"] = None
     _ROUTE_RESULT_CACHE.clear()
     _STOP_ROUTES_CACHE.clear()
     _STOP_SCHED_CACHE.clear()
@@ -3674,7 +3734,12 @@ def _ensure_crowd_category_column(conn):
         except Exception:
             pass
 
+_CROWD_TABLES_READY = False
+
 def _ensure_crowd_alerts_table():
+    global _CROWD_TABLES_READY
+    if _CROWD_TABLES_READY:
+        return
     with _open_db_conn(timeout=10.0) as conn:
         _ensure_crowd_category_column(conn)
         c = conn.cursor()
@@ -3695,9 +3760,15 @@ def _ensure_crowd_alerts_table():
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_crowd_alerts_exp ON crowd_alerts(expires_at)")
         conn.commit()
+    _CROWD_TABLES_READY = True
 
+
+_CROWD_STATS_READY = False
 
 def _ensure_crowd_alert_stats_table():
+    global _CROWD_STATS_READY
+    if _CROWD_STATS_READY:
+        return
     ddl = """
         CREATE TABLE IF NOT EXISTS crowd_alert_stats (
             id SERIAL PRIMARY KEY,
@@ -3728,6 +3799,7 @@ def _ensure_crowd_alert_stats_table():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_crowd_stats_bucket ON crowd_alert_stats(bucket_hour)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_crowd_stats_line_cat ON crowd_alert_stats(line, category)")
         conn.commit()
+    _CROWD_STATS_READY = True
 
 def _record_crowd_stat(now_ts, event_type, category="outage", mode=None, line=None, stop_id=None, stop_name=None, delta=1):
     try:
@@ -3759,8 +3831,24 @@ def _record_crowd_stat(now_ts, event_type, category="outage", mode=None, line=No
         pass
 
 
-def _purge_expired_crowd_alerts(now_ts):
+_CROWD_LAST_PURGE_M = 0.0
+_ROUTE_COLORS_CACHE = {"map": None}
+
+def _get_route_colors_map():
+    if _ROUTE_COLORS_CACHE["map"] is not None:
+        return _ROUTE_COLORS_CACHE["map"]
+    route_colors = _get_route_colors_map()
+    if route_colors:
+        _ROUTE_COLORS_CACHE["map"] = route_colors
+    return route_colors
+
+def _purge_expired_crowd_alerts(now_ts, force=False):
+    global _CROWD_LAST_PURGE_M
     _ensure_crowd_alerts_table()
+    now_m = time.monotonic()
+    if not force and (now_m - _CROWD_LAST_PURGE_M) < 60.0:
+        return
+    _CROWD_LAST_PURGE_M = now_m
     with _open_db_conn(timeout=10.0) as conn:
         conn.execute("DELETE FROM crowd_alerts WHERE expires_at <= ? OR kind != ?", (int(now_ts), "outage"))
         conn.commit()
@@ -4006,8 +4094,6 @@ def api_crowd_alerts_resolve(alert_id):
         conn.commit()
     return jsonify({"ok": True, "id": alert_id, "resolved": False, "remaining_sec": new_rem, "expires_at": new_exp, "ts": now_ts})
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8000, debug=FLASK_DEBUG)
 
 
 
@@ -4106,7 +4192,12 @@ check_gotify_config()
 
 BOOT_ASSET_TAG = f"v{int(time.time())}"
 
+_ASSET_TAG_CACHE = {"ts": 0.0, "tag": BOOT_ASSET_TAG}
+
 def _current_asset_tag() -> str:
+    now_m = time.monotonic()
+    if (now_m - _ASSET_TAG_CACHE["ts"]) < 5.0:
+        return _ASSET_TAG_CACHE["tag"]
     base_dir = pathlib.Path(__file__).resolve().parent
     best = 0
     for rel in ("script.js", "sw.js", "style.css", "templates/style.css", "templates/index.html", "templates/display.html"):
@@ -4116,7 +4207,10 @@ def _current_asset_tag() -> str:
                 best = max(best, int(cand.stat().st_mtime))
             except OSError:
                 pass
-    return f"v{best}" if best > 0 else BOOT_ASSET_TAG
+    tag = f"v{best}" if best > 0 else BOOT_ASSET_TAG
+    _ASSET_TAG_CACHE["ts"] = now_m
+    _ASSET_TAG_CACHE["tag"] = tag
+    return tag
 
 def _apply_boot_asset_tag(text: str) -> str:
     if not text:
@@ -4152,8 +4246,9 @@ def _minify_html_text(src: str) -> str:
     return re.sub(r"\s{2,}", " ", src).strip()
 
 def optimize_startup_assets():
+    import gzip
     base_dir = pathlib.Path(__file__).resolve().parent
-    # 1. Conversion images en WebP
+    # 1. Conversion images en WebP uniquement si manquant ou plus ancien
     try:
         from PIL import Image
         for folder in (base_dir, base_dir / "templates", base_dir / "static"):
@@ -4163,6 +4258,8 @@ def optimize_startup_assets():
                 if img_path.suffix.lower() in {".png", ".jpg", ".jpeg"}:
                     webp_path = img_path.with_suffix(".webp")
                     try:
+                        if webp_path.exists() and webp_path.stat().st_mtime >= img_path.stat().st_mtime:
+                            continue
                         with Image.open(img_path) as im:
                             im.convert("RGBA").save(webp_path, "WEBP", quality=82, method=6)
                     except Exception:
@@ -4170,7 +4267,7 @@ def optimize_startup_assets():
     except Exception:
         pass
 
-    # 2. Minification JS / CSS / HTML en cache mémoire
+    # 2. Pré-chargement JS / CSS en cache mémoire (format tuple identique à _serve_cached_web_asset)
     for folder in (base_dir, base_dir / "templates", base_dir / "static"):
         if not folder.exists():
             continue
@@ -4178,16 +4275,17 @@ def optimize_startup_assets():
             if not f.is_file() or any(part in {".git", "__pycache__", "data"} for part in f.parts):
                 continue
             ext = f.suffix.lower()
-            if ext not in {".js", ".css", ".html"}:
+            if ext not in {".js", ".css"}:
                 continue
             try:
+                cur_mtime = f.stat().st_mtime
                 raw = f.read_text(encoding="utf-8")
-                if ext == ".css":
-                    MINIFIED_ASSET_CACHE[str(f)] = _minify_css_text(raw)
-                elif ext == ".js":
-                    MINIFIED_ASSET_CACHE[str(f)] = raw
-                elif ext == ".html":
-                    MINIFIED_ASSET_CACHE[str(f)] = _minify_html_text(raw)
+                out_txt = _minify_css_text(raw) if ext == ".css" else raw
+                body_bytes = out_txt.encode("utf-8")
+                gz_cand = gzip.compress(body_bytes, compresslevel=6) if len(body_bytes) >= 500 else None
+                gz_bytes = gz_cand if (gz_cand is not None and len(gz_cand) < len(body_bytes)) else None
+                etag = '"' + hashlib.md5(body_bytes).hexdigest() + '"'
+                MINIFIED_ASSET_CACHE[str(f)] = (cur_mtime, body_bytes, gz_bytes, etag)
             except Exception:
                 pass
 
@@ -4252,7 +4350,6 @@ def _gzip_response(response):
     return response
 
 # --- INTERFACE /DEBUG (DIAGNOSTIC ANTI-FAUX-NEGATIF) ---
-import unicodedata
 
 def _norm_txt(val):
     if not val:
@@ -4411,39 +4508,34 @@ def _gtfs_sec_to_ts(hms, now_ts):
 
 def _check_theoretical_gtfs(route_ids, stop_ids, now_ts):
     res = {"available": False, "upcoming_count": 0, "unique_upcoming_count": 0, "next_times": [], "spaced_times": [], "last_time": None, "error": None}
-    data_dir = globals().get("DATA_DIR") or "/app/data"
-    trips_p, st_p = f"{data_dir}/trips.txt", f"{data_dir}/stop_times.txt"
-    if not (os.path.exists(trips_p) and os.path.exists(st_p)) or not route_ids or not stop_ids:
+    if not route_ids or not stop_ids:
         return res
-    rset, sset = set(route_ids), set(stop_ids)
     try:
-        trip_ids = set()
-        with open(trips_p, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if (row.get("route_id") or "").strip() in rset:
-                    tid = (row.get("trip_id") or "").strip()
-                    if tid:
-                        trip_ids.add(tid)
-        if not trip_ids:
-            res["available"] = True
-            return res
+        lt = time.localtime(now_ts)
+        midnight_ts = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, lt.tm_wday, lt.tm_yday, lt.tm_isdst)))
+        min_sec = max(0, int(now_ts) - 60 - midnight_ts)
+        rph = ",".join(["?"] * len(route_ids))
+        sph = ",".join(["?"] * len(stop_ids))
+        rows = query_db(f"""
+            SELECT COALESCE(gst.arrival_sec, gst.departure_sec) AS sec_val
+            FROM gtfs_stop_times gst
+            JOIN gtfs_trips gt ON gst.trip_id = gt.trip_id
+            WHERE gt.route_id IN ({rph})
+              AND gst.stop_id IN ({sph})
+              AND COALESCE(gst.arrival_sec, gst.departure_sec) >= ?
+            ORDER BY sec_val ASC
+        """, tuple(route_ids) + tuple(stop_ids) + (min_sec,))
         upcoming = []
-        with open(st_p, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if (row.get("trip_id") or "").strip() not in trip_ids:
-                    continue
-                if (row.get("stop_id") or "").strip() not in sset:
-                    continue
-                arr_raw = (row.get("arrival_time") or row.get("departure_time") or "").strip()
-                ts = _gtfs_sec_to_ts(arr_raw, now_ts)
-                if ts is not None and ts >= now_ts - 60:
-                    parts = arr_raw.split(":")
-                    disp_h = int(parts[0]) % 24
-                    disp = f"{disp_h:02d}:{parts[1]}"
-                    upcoming.append((ts, disp))
-        upcoming.sort(key=lambda x: x[0])
+        for row in (rows or []):
+            sec = row["sec_val"]
+            if sec is None:
+                continue
+            sec_int = int(sec)
+            ts = midnight_ts + sec_int
+            disp_h = (sec_int // 3600) % 24
+            disp_m = (sec_int % 3600) // 60
+            upcoming.append((ts, f"{disp_h:02d}:{disp_m:02d}"))
         unique_times = list(dict.fromkeys(x[1] for x in upcoming))
-        # Eviter l'affichage 22:05, 22:06, 22:07 issu des variantes de grilles (écart min de 4 min pour l'aperçu)
         spaced, last_kept_ts = [], -999999
         for ts, hm in upcoming:
             if ts - last_kept_ts >= 240:
@@ -4485,9 +4577,7 @@ def api_debug_check():
     except OSError:
         pass
 
-    conn = sqlite3.connect(globals().get("DB_FILE") or "./tmp/tisseo.db")
-    conn.row_factory = sqlite3.Row
-    try:
+    with _open_db_conn(timeout=10.0) as conn:
         sids, direct, infos, merges = _resolve_stops_diag(conn, raw_stop)
         matched_routes, rids = _match_routes_diag(conn, raw_line)
         fut, past, trips_line, trips_stop, sr_rows, alerts_db = 0, 0, 0, 0, [], []
@@ -4505,8 +4595,6 @@ def api_debug_check():
         if rids and _table_exists(conn, "alerts"):
             rph = ",".join(["?"] * len(rids))
             alerts_db = [dict(r) for r in conn.execute(f"SELECT id, route_id, header FROM alerts WHERE route_id IN ({rph})", tuple(rids)).fetchall()]
-    finally:
-        conn.close()
 
     rt = _inspect_rt_live(rids, sids, now_ts=now_ts)
     theo = _check_theoretical_gtfs(rids, sids, now_ts)
@@ -4570,28 +4658,18 @@ def api_debug_stops():
     _ds_hit = _DBG_STOPS_CACHE.get(qn)
     if _ds_hit and (time.monotonic() - _ds_hit[0]) < _DBG_STOPS_TTL_SEC:
         return jsonify({"ok": True, "results": _ds_hit[1]})
-    conn = sqlite3.connect(globals().get("DB_FILE") or "./tmp/tisseo.db")
-    conn.row_factory = sqlite3.Row
-    try:
-        if not _table_exists(conn, "stops_info"):
-            return jsonify({"ok": True, "results": []})
-        rows = conn.execute(
-            "SELECT stop_id, stop_name, commune, location_type, parent_station FROM stops_info WHERE stop_name IS NOT NULL AND TRIM(stop_name) != ''"
-        ).fetchall()
-    finally:
-        conn.close()
-
+    indexed_stops, _ = _get_stops_mem_index()
     scored = []
-    for r in rows:
-        name_n = _norm_txt(r["stop_name"])
-        sid = str(r["stop_id"] or "")
-        if qn in name_n or qn in _norm_txt(sid):
-            is_area = 0 if (str(r["location_type"] or "") == "1" or sid.startswith("stop_area:")) else 1
+    for hay, r in indexed_stops:
+        if qn in hay:
+            name_n = _norm_txt(r["stop_name"])
+            sid = str(r["stop_id"] or "")
+            is_area = 0 if (str(r.get("location_type") or "") == "1" or sid.startswith("stop_area:")) else 1
             starts = 0 if name_n.startswith(qn) else 1
             scored.append((is_area, starts, len(name_n), {
                 "stop_id": sid,
                 "stop_name": r["stop_name"],
-                "commune": r["commune"] or "",
+                "commune": r.get("commune") or "",
                 "is_area": is_area == 0,
             }))
     scored.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -4688,421 +4766,81 @@ if "_THEO_PREWARM_STARTED" not in globals() and os.environ.get("GUNICORN_PRELOAD
 
 
 
-def _expand_stop_ids_for_area(stop_ref):
-    ref = (stop_ref or "").strip()
-    if not ref:
-        return []
-    resolved = list(_resolve_stop_group_ids(ref) or [])
-    if ref not in resolved:
-        resolved.insert(0, ref)
-    return resolved[:80]
-
-
-def _nearby_transfer_groups(seed_sids, max_km=0.35):
-    _ensure_stop_group_index()
-    coords_map = _STOP_GROUP_INDEX.get("coords") or {}
-    by_id = _STOP_GROUP_INDEX.get("by_id") or {}
-    seeds = [coords_map[s] for s in seed_sids if s in coords_map]
-    if not seeds:
-        return []
-    out = []
-    seen = set(seed_sids)
-    for sid, (lat, lon) in coords_map.items():
-        if sid in seen:
-            continue
-        info = by_id.get(sid) or {}
-        if str(info.get("location_type") or "") == "1":
-            continue
-        if any(_haversine_km(lat, lon, slat, slon) <= max_km for slat, slon in seeds):
-            grp = _resolve_stop_group_ids(sid) or [sid]
-            key = tuple(sorted(grp))
-            if key not in seen:
-                seen.add(key)
-                seen.update(grp)
-                out.append((key, grp))
-            if len(out) >= 24:
-                break
-    return out
-
-
-def _compute_itinerary_options(from_ids, to_ids, from_set, to_set, depart_sec, window_hours=3):
-    f_ph = ",".join(["?"] * len(from_ids))
-    t_ph = ",".join(["?"] * len(to_ids))
-    win_start = max(0, depart_sec - 60)
-    win_end = depart_sec + window_hours * 3600
-
-    options = []
-    direct_best = {}
-
-    direct_rows = query_db(f"""
-        SELECT st1.trip_id,
-               st1.departure_sec AS dep_t,
-               st2.arrival_sec AS arr_t,
-               COALESCE(r.route_short_name, REPLACE(COALESCE(t.route_id, ''), 'line:', '')) AS route_name,
-               COALESCE(NULLIF(r.route_color, ''), 'e63967') AS route_color,
-               COALESCE(NULLIF(r.route_text_color, ''), 'ffffff') AS route_text_color,
-               COALESCE(NULLIF(td.trip_headsign, ''), NULLIF(t.trip_headsign, ''), '') AS headsign,
-               COALESCE(s1.stop_name, '') AS from_name,
-               COALESCE(s2.stop_name, '') AS to_name
-        FROM gtfs_stop_times st1
-        JOIN gtfs_stop_times st2 ON st1.trip_id = st2.trip_id AND st2.stop_sequence > st1.stop_sequence
-        LEFT JOIN gtfs_trips t ON st1.trip_id = t.trip_id
-        LEFT JOIN trip_directions td ON st1.trip_id = td.trip_id
-        LEFT JOIN routes_info r ON t.route_id = r.route_id
-        LEFT JOIN stops_info s1 ON st1.stop_id = s1.stop_id
-        LEFT JOIN stops_info s2 ON st2.stop_id = s2.stop_id
-        WHERE st1.stop_id IN ({f_ph})
-          AND st2.stop_id IN ({t_ph})
-          AND st1.departure_sec >= ?
-          AND st1.departure_sec <= ?
-          AND st2.arrival_sec > st1.departure_sec
-        ORDER BY st1.departure_sec ASC, st2.arrival_sec ASC
-        LIMIT 300
-    """, tuple(from_ids) + tuple(to_ids) + (win_start, win_end))
-
-    for dr in direct_rows or []:
-        dep_t, arr_t = int(dr["dep_t"]), int(dr["arr_t"])
-        sig = (dr["route_name"], dep_t // 60)
-        if sig not in direct_best or arr_t < direct_best[sig]["arrive_time"]:
-            direct_best[sig] = {
-                "transfers": 0,
-                "depart_time": dep_t,
-                "arrive_time": arr_t,
-                "duration_sec": max(60, arr_t - dep_t),
-                "legs": [{
-                    "trip_id": dr["trip_id"],
-                    "route_name": dr["route_name"],
-                    "route_color": dr["route_color"],
-                    "route_text_color": dr["route_text_color"],
-                    "headsign": dr["headsign"],
-                    "from_stop_name": dr["from_name"],
-                    "to_stop_name": dr["to_name"],
-                    "depart_time": dep_t,
-                    "arrive_time": arr_t,
-                }],
-            }
-    options.extend(direct_best.values())
-
-    leg1_rows = query_db(f"""
-        SELECT st1.trip_id AS t1,
-               st1.departure_sec AS d1,
-               st2.stop_id AS mid_sid,
-               st2.arrival_sec AS a1,
-               COALESCE(r.route_short_name, REPLACE(COALESCE(t.route_id, ''), 'line:', '')) AS r1_name,
-               COALESCE(NULLIF(r.route_color, ''), 'e63967') AS r1_color,
-               COALESCE(NULLIF(r.route_text_color, ''), 'ffffff') AS r1_text,
-               COALESCE(NULLIF(td.trip_headsign, ''), NULLIF(t.trip_headsign, ''), '') AS h1,
-               COALESCE(s1.stop_name, '') AS from_name,
-               COALESCE(s2.stop_name, '') AS mid_name
-        FROM gtfs_stop_times st1
-        JOIN gtfs_stop_times st2 ON st1.trip_id = st2.trip_id AND st2.stop_sequence > st1.stop_sequence
-        LEFT JOIN gtfs_trips t ON st1.trip_id = t.trip_id
-        LEFT JOIN trip_directions td ON st1.trip_id = td.trip_id
-        LEFT JOIN routes_info r ON t.route_id = r.route_id
-        LEFT JOIN stops_info s1 ON st1.stop_id = s1.stop_id
-        LEFT JOIN stops_info s2 ON st2.stop_id = s2.stop_id
-        WHERE st1.stop_id IN ({f_ph})
-          AND st1.departure_sec >= ?
-          AND st1.departure_sec <= ?
-          AND st2.arrival_sec > st1.departure_sec
-        ORDER BY st1.departure_sec ASC, st2.arrival_sec ASC
-        LIMIT 5000
-    """, tuple(from_ids) + (win_start, win_end))
-
-    leg2_to_rows = query_db(f"""
-        SELECT st_a.trip_id AS t2,
-               st_a.stop_id AS board_sid,
-               st_a.departure_sec AS d2,
-               st_b.arrival_sec AS a2,
-               COALESCE(r.route_short_name, REPLACE(COALESCE(t.route_id, ''), 'line:', '')) AS r2_name,
-               COALESCE(NULLIF(r.route_color, ''), '272258') AS r2_color,
-               COALESCE(NULLIF(r.route_text_color, ''), 'ffffff') AS r2_text,
-               COALESCE(NULLIF(td.trip_headsign, ''), NULLIF(t.trip_headsign, ''), '') AS h2,
-               COALESCE(sa.stop_name, '') AS board_name,
-               COALESCE(sb.stop_name, '') AS to_name
-        FROM gtfs_stop_times st_b
-        JOIN gtfs_stop_times st_a ON st_b.trip_id = st_a.trip_id AND st_a.stop_sequence < st_b.stop_sequence
-        LEFT JOIN gtfs_trips t ON st_b.trip_id = t.trip_id
-        LEFT JOIN trip_directions td ON st_b.trip_id = td.trip_id
-        LEFT JOIN routes_info r ON t.route_id = r.route_id
-        LEFT JOIN stops_info sa ON st_a.stop_id = sa.stop_id
-        LEFT JOIN stops_info sb ON st_b.stop_id = sb.stop_id
-        WHERE st_b.stop_id IN ({t_ph})
-          AND st_a.departure_sec >= ?
-          AND st_b.arrival_sec <= ?
-          AND st_b.arrival_sec > st_a.departure_sec
-        ORDER BY st_a.departure_sec ASC, st_b.arrival_sec ASC
-        LIMIT 8000
-    """, tuple(to_ids) + (win_start + 120, win_end + 3600))
-
-    grp_key_cache = {}
-    def _grp_key(sid):
-        k = grp_key_cache.get(sid)
-        if k is None:
-            g = _resolve_stop_group_ids(sid) or [sid]
-            k = tuple(sorted(g))
-            for m in g:
-                grp_key_cache[m] = k
-            grp_key_cache[sid] = k
-        return k
-
-    leg2_to_by_grp = defaultdict(list)
-    for r2 in leg2_to_rows or []:
-        bsid = r2["board_sid"]
-        if bsid in from_set or bsid in to_set:
-            continue
-        leg2_to_by_grp[_grp_key(bsid)].append(r2)
-
-    xfer1_best = {}
-    mid_candidates = []
-    seen_l1 = Counter()
-    for r1 in leg1_rows or []:
-        msid = r1["mid_sid"]
-        if msid in from_set or msid in to_set:
-            continue
-        gk = _grp_key(msid)
-        l1_bucket = (r1["r1_name"], int(r1["d1"]) // 120, gk)
-        if seen_l1[l1_bucket] >= 1:
-            continue
-        seen_l1[l1_bucket] += 1
-        mid_candidates.append((gk, r1))
-
-        if gk in leg2_to_by_grp:
-            d1, a1 = int(r1["d1"]), int(r1["a1"])
-            for r2 in leg2_to_by_grp[gk]:
-                if r2["r2_name"] == r1["r1_name"]:
-                    continue
-                d2, a2 = int(r2["d2"]), int(r2["a2"])
-                if d2 < a1 + 120:
-                    continue
-                if d2 > a1 + 1800:
-                    break
-                sig = (r1["r1_name"], r2["r2_name"], d1 // 60)
-                prev = xfer1_best.get(sig)
-                if prev is None or (a2, d2 - a1) < (prev["arrive_time"], prev["_wait"]):
-                    xfer1_best[sig] = {
-                        "transfers": 1,
-                        "depart_time": d1,
-                        "arrive_time": a2,
-                        "duration_sec": max(120, a2 - d1),
-                        "_wait": d2 - a1,
-                        "legs": [
-                            {
-                                "trip_id": r1["t1"],
-                                "route_name": r1["r1_name"],
-                                "route_color": r1["r1_color"],
-                                "route_text_color": r1["r1_text"],
-                                "headsign": r1["h1"],
-                                "from_stop_name": r1["from_name"],
-                                "to_stop_name": r1["mid_name"],
-                                "depart_time": d1,
-                                "arrive_time": a1,
-                            },
-                            {
-                                "trip_id": r2["t2"],
-                                "route_name": r2["r2_name"],
-                                "route_color": r2["r2_color"],
-                                "route_text_color": r2["r2_text"],
-                                "headsign": r2["h2"],
-                                "from_stop_name": r2["board_name"] or r1["mid_name"],
-                                "to_stop_name": r2["to_name"],
-                                "depart_time": d2,
-                                "arrive_time": a2,
-                            },
-                        ],
-                    }
-
-    for item in xfer1_best.values():
-        item.pop("_wait", None)
-        options.append(item)
-
-    # 2 correspondances si besoin (ex: bus -> metro/tram -> bus vers Cité de l'Espace)
-    if len(options) < 6 and leg2_to_by_grp:
-        hub_groups = list(leg2_to_by_grp.keys())[:45]
-        hub_sids = []
-        for hg in hub_groups:
-            hub_sids.extend(hg[:4])
-        if hub_sids:
-            h_ph = ",".join(["?"] * len(hub_sids))
-            mid_leg_rows = query_db(f"""
-                SELECT st_x.trip_id AS tx,
-                       st_x.stop_id AS x_from_sid,
-                       st_x.departure_sec AS dx,
-                       st_y.stop_id AS x_to_sid,
-                       st_y.arrival_sec AS ax,
-                       COALESCE(r.route_short_name, REPLACE(COALESCE(t.route_id, ''), 'line:', '')) AS rx_name,
-                       COALESCE(NULLIF(r.route_color, ''), 'e63967') AS rx_color,
-                       COALESCE(NULLIF(r.route_text_color, ''), 'ffffff') AS rx_text,
-                       COALESCE(NULLIF(td.trip_headsign, ''), NULLIF(t.trip_headsign, ''), '') AS hx,
-                       COALESCE(sx.stop_name, '') AS x_from_name,
-                       COALESCE(sy.stop_name, '') AS x_to_name
-                FROM gtfs_stop_times st_x
-                JOIN gtfs_stop_times st_y ON st_x.trip_id = st_y.trip_id AND st_y.stop_sequence > st_x.stop_sequence
-                LEFT JOIN gtfs_trips t ON st_x.trip_id = t.trip_id
-                LEFT JOIN trip_directions td ON st_x.trip_id = td.trip_id
-                LEFT JOIN routes_info r ON t.route_id = r.route_id
-                LEFT JOIN stops_info sx ON st_x.stop_id = sx.stop_id
-                LEFT JOIN stops_info sy ON st_y.stop_id = sy.stop_id
-                WHERE st_x.stop_id IN ({h_ph})
-                  AND st_x.departure_sec >= ?
-                  AND st_y.arrival_sec <= ?
-                  AND st_y.arrival_sec > st_x.departure_sec
-                ORDER BY st_x.departure_sec ASC
-                LIMIT 6000
-            """, tuple(hub_sids) + (win_start + 120, win_end + 2400))
-
-            mid_by_from_grp = defaultdict(list)
-            for mx in mid_leg_rows or []:
-                mid_by_from_grp[_grp_key(mx["x_from_sid"])].append(mx)
-
-            xfer2_best = {}
-            for gk1, r1 in mid_candidates[:160]:
-                a1 = int(r1["a1"])
-                for mx in mid_by_from_grp.get(gk1, ()):
-                    if mx["rx_name"] == r1["r1_name"]:
-                        continue
-                    dx, ax = int(mx["dx"]), int(mx["ax"])
-                    if dx < a1 + 120 or dx > a1 + 1800:
-                        continue
-                    gk2 = _grp_key(mx["x_to_sid"])
-                    if gk2 == gk1 or gk2 not in leg2_to_by_grp:
-                        continue
-                    for r2 in leg2_to_by_grp[gk2]:
-                        if r2["r2_name"] == mx["rx_name"]:
-                            continue
-                        d2, a2 = int(r2["d2"]), int(r2["a2"])
-                        if d2 < ax + 120 or d2 > ax + 1800:
-                            continue
-                        sig = (r1["r1_name"], mx["rx_name"], r2["r2_name"], int(r1["d1"]) // 120)
-                        prev = xfer2_best.get(sig)
-                        if prev is None or a2 < prev["arrive_time"]:
-                            xfer2_best[sig] = {
-                                "transfers": 2,
-                                "depart_time": int(r1["d1"]),
-                                "arrive_time": a2,
-                                "duration_sec": max(180, a2 - int(r1["d1"])),
-                                "legs": [
-                                    {
-                                        "trip_id": r1["t1"],
-                                        "route_name": r1["r1_name"],
-                                        "route_color": r1["r1_color"],
-                                        "route_text_color": r1["r1_text"],
-                                        "headsign": r1["h1"],
-                                        "from_stop_name": r1["from_name"],
-                                        "to_stop_name": r1["mid_name"],
-                                        "depart_time": int(r1["d1"]),
-                                        "arrive_time": a1,
-                                    },
-                                    {
-                                        "trip_id": mx["tx"],
-                                        "route_name": mx["rx_name"],
-                                        "route_color": mx["rx_color"],
-                                        "route_text_color": mx["rx_text"],
-                                        "headsign": mx["hx"],
-                                        "from_stop_name": mx["x_from_name"] or r1["mid_name"],
-                                        "to_stop_name": mx["x_to_name"],
-                                        "depart_time": dx,
-                                        "arrive_time": ax,
-                                    },
-                                    {
-                                        "trip_id": r2["t2"],
-                                        "route_name": r2["r2_name"],
-                                        "route_color": r2["r2_color"],
-                                        "route_text_color": r2["r2_text"],
-                                        "headsign": r2["h2"],
-                                        "from_stop_name": r2["board_name"] or mx["x_to_name"],
-                                        "to_stop_name": r2["to_name"],
-                                        "depart_time": d2,
-                                        "arrive_time": a2,
-                                    },
-                                ],
-                            }
-                            break
-            options.extend(xfer2_best.values())
-
-    return options
-
-
-@app.route("/api/itinerary")
-def api_itinerary():
-    from_stop = (request.args.get("from") or "").strip()
-    to_stop = (request.args.get("to") or "").strip()
-    depart_sec = request.args.get("depart_sec", type=int)
-    mode = (request.args.get("mode") or "fastest").strip().lower()
-
-    if not from_stop or not to_stop:
-        return jsonify({"error": "from et to sont requis", "options": []}), 400
-    if depart_sec is None:
-        lt = time.localtime()
-        depart_sec = lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
-
-    from_ids = _expand_stop_ids_for_area(from_stop)
-    to_ids = _expand_stop_ids_for_area(to_stop)
-    from_set, to_set = set(from_ids), set(to_ids)
-    if not from_ids or not to_ids or (from_set & to_set):
-        return jsonify({"mode": mode, "options": []})
-
-    options = _compute_itinerary_options(from_ids, to_ids, from_set, to_set, depart_sec, window_hours=3)
-    if not options:
-        options = _compute_itinerary_options(from_ids, to_ids, from_set, to_set, depart_sec, window_hours=6)
-
-    if not options:
-        near_to = _nearby_transfer_groups(to_ids, max_km=0.35)
-        if near_to:
-            ext_to_ids = list(to_ids)
-            for _, g in near_to:
-                ext_to_ids.extend(g)
-            options = _compute_itinerary_options(from_ids, ext_to_ids[:120], from_set, set(ext_to_ids), depart_sec, window_hours=5)
-
-    if mode == "zen":
-        options.sort(key=lambda x: (x["transfers"], x["arrive_time"], x["duration_sec"]))
-    else:
-        options.sort(key=lambda x: (x["arrive_time"], x["duration_sec"], x["transfers"]))
-
-    return jsonify({"mode": mode, "options": options[:15]})
+_STOPS_GEO_CACHE = {"payload_bytes": None, "gz_bytes": None, "etag": None}
+_STOPS_GEO_LOCK = threading.Lock()
 
 @app.route("/api/stops_geo")
 def api_stops_geo():
-    rows = query_db("""
-        SELECT stop_id, stop_name, stop_lat, stop_lon
-        FROM stops_info
-        WHERE stop_name IS NOT NULL AND TRIM(stop_name) != ''
-          AND stop_lat IS NOT NULL AND stop_lon IS NOT NULL
-    """)
-    sr_rows = query_db("""
-        SELECT sr.stop_id,
-               COALESCE(r.route_short_name, REPLACE(sr.route_id, 'line:', '')) AS route_short_name,
-               COALESCE(r.route_color, 'e36c0a') AS route_color,
-               COALESCE(r.route_text_color, 'ffffff') AS route_text_color
-        FROM stop_routes sr
-        JOIN routes_info r ON sr.route_id = r.route_id
-    """)
-    routes_index = {}
-    stop_r_idx = {}
-    for rr in sr_rows:
-        key = (rr["route_short_name"] or "", rr["route_color"] or "e36c0a", rr["route_text_color"] or "ffffff")
-        if not key[0]:
-            continue
-        if key not in routes_index:
-            routes_index[key] = len(routes_index)
-        stop_r_idx.setdefault(rr["stop_id"], set()).add(routes_index[key])
+    payload_bytes = _STOPS_GEO_CACHE["payload_bytes"]
+    etag = _STOPS_GEO_CACHE["etag"]
+    if payload_bytes is None:
+        with _STOPS_GEO_LOCK:
+            payload_bytes = _STOPS_GEO_CACHE["payload_bytes"]
+            etag = _STOPS_GEO_CACHE["etag"]
+            if payload_bytes is None:
+                rows = query_db("""
+                    SELECT stop_id, stop_name, stop_lat, stop_lon
+                    FROM stops_info
+                    WHERE stop_name IS NOT NULL AND TRIM(stop_name) != ''
+                      AND stop_lat IS NOT NULL AND stop_lon IS NOT NULL
+                """)
+                sr_rows = query_db("""
+                    SELECT sr.stop_id,
+                           COALESCE(r.route_short_name, REPLACE(sr.route_id, 'line:', '')) AS route_short_name,
+                           COALESCE(r.route_color, 'e36c0a') AS route_color,
+                           COALESCE(r.route_text_color, 'ffffff') AS route_text_color
+                    FROM stop_routes sr
+                    JOIN routes_info r ON sr.route_id = r.route_id
+                """)
+                routes_index = {}
+                stop_r_idx = {}
+                for rr in sr_rows:
+                    key = (rr["route_short_name"] or "", rr["route_color"] or "e36c0a", rr["route_text_color"] or "ffffff")
+                    if not key[0]:
+                        continue
+                    if key not in routes_index:
+                        routes_index[key] = len(routes_index)
+                    stop_r_idx.setdefault(rr["stop_id"], set()).add(routes_index[key])
 
-    r_list = [[k[0], k[1], k[2]] for k in routes_index.keys()]
-    s_list = []
-    for r in rows:
-        try:
-            lat = float(r["stop_lat"])
-            lon = float(r["stop_lon"])
-        except (TypeError, ValueError):
-            continue
-        s_list.append([
-            r["stop_id"],
-            r["stop_name"],
-            lat,
-            lon,
-            sorted(stop_r_idx.get(r["stop_id"], ())),
-        ])
-    resp = jsonify({"r": r_list, "s": s_list})
+                r_list = [[k[0], k[1], k[2]] for k in routes_index.keys()]
+                s_list = []
+                for r in rows:
+                    try:
+                        lat = float(r["stop_lat"])
+                        lon = float(r["stop_lon"])
+                    except (TypeError, ValueError):
+                        continue
+                    s_list.append([
+                        r["stop_id"],
+                        r["stop_name"],
+                        lat,
+                        lon,
+                        sorted(stop_r_idx.get(r["stop_id"], ())),
+                    ])
+                import gzip
+                payload_bytes = json.dumps({"r": r_list, "s": s_list}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                gz_cand = gzip.compress(payload_bytes, compresslevel=6)
+                gz_bytes = gz_cand if len(gz_cand) < len(payload_bytes) else None
+                etag = '"' + hashlib.md5(payload_bytes).hexdigest() + '"'
+                _STOPS_GEO_CACHE["payload_bytes"] = payload_bytes
+                _STOPS_GEO_CACHE["gz_bytes"] = gz_bytes
+                _STOPS_GEO_CACHE["etag"] = etag
+
+    if etag and request.headers.get("If-None-Match") == etag:
+        resp_304 = app.response_class(status=304)
+        resp_304.headers["ETag"] = etag
+        resp_304.headers["Cache-Control"] = "public, max-age=300"
+        return resp_304
+
+    gz_bytes = _STOPS_GEO_CACHE.get("gz_bytes")
+    if gz_bytes is not None and "gzip" in request.headers.get("Accept-Encoding", "").lower():
+        resp = app.response_class(gz_bytes, status=200, mimetype="application/json")
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Vary"] = "Accept-Encoding"
+    else:
+        resp = app.response_class(payload_bytes, status=200, mimetype="application/json")
+    resp.headers["ETag"] = etag
+    resp.headers["Cache-Control"] = "public, max-age=300"
     resp.headers["X-Data-Updated-At"] = str(int(time.time()))
     return resp
 
@@ -5141,3 +4879,6 @@ def api_trip_timeline(trip_id):
     resp = jsonify(out)
     resp.headers["X-Data-Updated-At"] = str(int(time.time()))
     return resp
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=8000, debug=FLASK_DEBUG)
