@@ -6,11 +6,11 @@ Application web et PWA légère permettant de consulter en temps réel les proch
 
 | Accueil (Favoris & Récents) | Vue arrêt (Jean Jaurès) |
 | :---: | :---: |
-| ![Home avec favoris et récents](https://i.imgur.com/prsAhcW.png) | ![Vue arrêt Jean Jaurès](https://i.imgur.com/j0pBsy6.png) |
+| ![Home avec favoris et récents](https://i.imgur.com/POwRXFN.png) | ![Vue arrêt Jean Jaurès](https://i.imgur.com/smm1eMb.png) |
 
 | Suivi de véhicule en direct | Mode panneau (`/display`) |
 | :---: | :---: |
-| ![Vue tracking de bus](https://i.imgur.com/IyCMfcO.png) | ![Vue panneau](https://i.imgur.com/juhb5hD.png) |
+| ![Vue tracking de bus](https://i.imgur.com/QXbOo68.png) | ![Vue panneau](https://i.imgur.com/b4RgTJF.png) |
 
 ## Fonctionnalités
 
