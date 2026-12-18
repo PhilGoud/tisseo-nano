@@ -48,14 +48,14 @@ services:
       retries: 5
 
   tousteo:
-    image: philgoud/tousteo-nano:latest
+    image: philgoud/tousteo:latest
     container_name: tousteo
     restart: unless-stopped
     depends_on:
       tousteo-db:
         condition: service_healthy
     ports:
-      - "2015:8000"
+      - "2016:8000"
     environment:
       - TZ=Europe/Paris
       - LOG_LEVEL=INFO
@@ -104,24 +104,24 @@ Si tu disposes déjà d'une instance PostgreSQL accessible :
 docker run -d \
   --name tousteo \
   --restart unless-stopped \
-  -p 2015:8000 \
+  -p 2016:8000 \
   -e TZ=Europe/Paris \
   -e DATABASE_URL=postgresql://tousteo:change_me_db_password@127.0.0.1:5432/tousteo \
   -e GOTIFY_URL=https://gotify.exemple.fr \
   -e GOTIFY_TOKEN=votre_token_application_gotify \
   -v ./data:/app/data \
-  philgoud/tousteo-nano:latest
+  philgoud/tousteo:latest
 ```
 
 ### Depuis les sources (build local)
 
 ```bash
-git clone https://github.com/PhilGoud/tousteo-nano.git
-cd tousteo-nano
+git clone https://github.com/PhilGoud/tousteo.git
+cd tousteo
 docker compose up -d --build
 ```
 
-L'application est accessible par défaut sur le port `2015` (`http://localhost:2015`).
+L'application est accessible par défaut sur le port `2016` (`http://localhost:2016`).
 
 ## Synchronisation des données GTFS (`sync_gtfs.sh`)
 
@@ -134,17 +134,14 @@ Le script `sync_gtfs.sh` permet de maintenir ces données à jour automatiquemen
 
 ### Automatisation avec `cron`
 
-Pour vérifier quotidiennement les mises à jour (par exemple chaque nuit à 4h30) :
-
-```bash
-chmod +x sync_gtfs.sh
-```
-
-Puis ajoute la ligne suivante dans la crontab (`sudo crontab -e` si Docker nécessite les droits root) :
+Pour planifier la synchronisation GTFS et la mise à jour de la BAN 31, la configuration est centralisée dans `/etc/cron.d/tousteo` (avec logs dédiés `sync_gtfs.log` et `sync_ban_31.log`) :
 
 ```cron
-30 4 * * * /chemin/vers/tousteo-nano/sync_gtfs.sh >/dev/null 2>> /chemin/vers/tousteo-nano/sync_gtfs.log
+0 */3 * * * root /DATA/stacks/tousteo/sync_gtfs.sh >> /DATA/stacks/tousteo/sync_gtfs.log 2>&1
+30 4 * * * root /DATA/stacks/tousteo/sync_ban_31.sh >> /DATA/stacks/tousteo/sync_ban_31.log 2>&1
 ```
+
+Assure-toi que les scripts sont exécutables (`chmod +x sync_gtfs.sh sync_ban_31.sh`).
 
 ## Mentions & Confidentialité
 
