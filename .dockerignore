@@ -8,3 +8,11 @@ __pycache__
 *.log
 *.bak*
 .env*
+pgdata
+pgdata/
+app_tmp
+app_tmp/
+tisseo.db
+*.sqlite*
+*.db
+.ban_state
