@@ -623,30 +623,6 @@ def load_stop_routes(conn):
     sync_gtfs_files_to_db(conn)
 
     cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS stop_routes (
-            stop_id TEXT NOT NULL,
-            route_id TEXT NOT NULL,
-            PRIMARY KEY (stop_id, route_id)
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS trip_directions (
-            trip_id TEXT PRIMARY KEY,
-            direction_id TEXT,
-            trip_headsign TEXT
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS stop_route_directions (
-            stop_id TEXT NOT NULL,
-            route_id TEXT NOT NULL,
-            dir_key TEXT NOT NULL,
-            headsign TEXT NOT NULL,
-            trip_count INTEGER DEFAULT 0,
-            PRIMARY KEY (stop_id, route_id, dir_key)
-        )
-    """)
 
     logger.info("▶ Calcul des lignes et directions desservant chaque arrêt (trips.txt + stop_times.txt)...")
     try:
@@ -845,13 +821,6 @@ def _build_commune_resolver():
         return ""
 
     return resolve
-
-_STARTUP_STATE = {'progress': 0, 'message': ''}
-
-def set_startup_progress(pct, msg=''):
-    _STARTUP_STATE['progress'] = pct
-    _STARTUP_STATE['message'] = msg
-
 
 STREETS_31_FILE = os.path.join(DATA_DIR, "streets_31.csv")
 _STREETS_CACHE = {}
@@ -1291,7 +1260,6 @@ def sync_streets_31_to_db(force=False):
 
 def load_static_data():
     init_db()
-    set_startup_progress(35, "Ingestion GTFS en cours...")
     if USE_POSTGRES:
         with _open_db_conn(timeout=30.0) as lock_conn:
             lock_conn.execute("SELECT pg_advisory_lock(84729101)")
@@ -1309,7 +1277,6 @@ def load_static_data():
 def _load_static_data_inner():
     global DATA_READY
     DATA_READY = False
-    set_startup_progress(35, "Chargement des données GTFS...")
     stops_routes_sig = ""
     try:
         if os.path.exists(STOPS_FILE) and os.path.exists(ROUTES_FILE):
@@ -1403,24 +1370,6 @@ def _load_static_data_inner():
 
     with _open_db_conn() as sr_conn:
         cur = sr_conn.cursor()
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS stop_routes (
-                stop_id TEXT NOT NULL,
-                route_id TEXT NOT NULL,
-                PRIMARY KEY (stop_id, route_id)
-            )
-        """)
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS stop_route_directions (
-                stop_id TEXT NOT NULL,
-                route_id TEXT NOT NULL,
-                dir_key TEXT NOT NULL,
-                headsign TEXT NOT NULL,
-                trip_count INTEGER DEFAULT 0,
-                PRIMARY KEY (stop_id, route_id, dir_key)
-            )
-        """)
-        sr_conn.commit()
         cur.execute("SELECT count(*) FROM stop_routes")
         sr_count = _row_first(cur.fetchone(), 0)
         cur.execute("SELECT count(*) FROM stop_route_directions")
@@ -1919,8 +1868,6 @@ def _resolve_stop_group_ids(stop_id):
     return list(ordered)
 
 _METRO_WIN_CACHE = {}
-_METRO_DAY_CACHE = {"day_key": None, "loaded_at": 0.0, "rows": []}
-_METRO_CACHE_LOCK = threading.Lock()
 
 def _parse_gtfs_hms_to_ts(hms_str, midnight_ts):
     if '_gtfs_hms_to_ts' in globals():
@@ -3835,9 +3782,21 @@ _CROWD_LAST_PURGE_M = 0.0
 _ROUTE_COLORS_CACHE = {"map": None}
 
 def _get_route_colors_map():
-    if _ROUTE_COLORS_CACHE["map"] is not None:
-        return _ROUTE_COLORS_CACHE["map"]
-    route_colors = _get_route_colors_map()
+    cached = _ROUTE_COLORS_CACHE.get("map")
+    if cached is not None:
+        return cached
+    route_colors = {}
+    try:
+        for rr in query_db(
+            "SELECT route_short_name, COALESCE(NULLIF(TRIM(route_color), ''), 'e36c0a') AS bg, "
+            "COALESCE(NULLIF(TRIM(route_text_color), ''), 'ffffff') AS fg "
+            "FROM routes_info WHERE route_short_name IS NOT NULL AND TRIM(route_short_name) != ''"
+        ):
+            sn = (rr["route_short_name"] or "").strip()
+            if sn and sn not in route_colors:
+                route_colors[sn] = [rr["bg"] or "e36c0a", rr["fg"] or "ffffff"]
+    except Exception:
+        pass
     if route_colors:
         _ROUTE_COLORS_CACHE["map"] = route_colors
     return route_colors
@@ -3877,9 +3836,6 @@ def api_crowd_alerts_list():
     now_ts = int(time.time())
     _purge_expired_crowd_alerts(now_ts)
     line_q = (request.args.get("line") or "").strip().lower()
-    lat = request.args.get("lat", type=float)
-    lon = request.args.get("lon", type=float)
-    radius_km = request.args.get("radius_km", type=float)
 
     _ensure_stop_group_index()
     coords_map = _STOP_GROUP_INDEX.get("coords") or {}
@@ -3916,14 +3872,7 @@ def api_crowd_alerts_list():
         d["remaining_sec"] = max(0, int(d["expires_at"]) - now_ts)
         out.append(d)
 
-    route_colors = {}
-    try:
-        for rr in query_db("SELECT route_short_name, COALESCE(NULLIF(TRIM(route_color), ''), 'e36c0a') AS bg, COALESCE(NULLIF(TRIM(route_text_color), ''), 'ffffff') AS fg FROM routes_info WHERE route_short_name IS NOT NULL AND TRIM(route_short_name) != ''"):
-            sn = (rr["route_short_name"] or "").strip()
-            if sn and sn not in route_colors:
-                route_colors[sn] = [rr["bg"] or "e36c0a", rr["fg"] or "ffffff"]
-    except Exception:
-        pass
+    route_colors = _get_route_colors_map()
 
     return jsonify({"ok": True, "alerts": out, "route_colors": route_colors, "now_ts": now_ts})
 

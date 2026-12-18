@@ -10,7 +10,7 @@
     <meta property="og:site_name" content="Tisséo Nano">
     <meta property="og:title" content="Tisséo Nano — Horaires en Temps Réel">
     <meta property="og:description" content="Horaires et Info-Trafic en temps réel pour le réseau Tisséo.">
-    <meta property="og:image" content="/og.png">
+    <meta property="og:image" content="/logo.png">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
     <!-- PWA & Icônes -->
@@ -25,21 +25,18 @@
 </head>
 
 <body data-page="index" data-server-updated-at="{{ server_updated_at }}" data-gotify-enabled="{{ '1' if gotify_enabled else '0' }}">
-    <div class="container">
+    <a href="#stop-search-input" class="skip-link" style="position:fixed;left:-9999px;top:10px;z-index:2500;padding:10px 16px;border-radius:999px;background:#e63967;color:#ffffff;font-weight:700;text-decoration:none;">Aller à la recherche d'arrêt</a><style>.skip-link:focus{left:12px !important;outline:2px solid #ffffff;}</style>
+    <main id="main-content" class="container" tabindex="-1">
         <!-- Panneau d'Info-Trafic -->
-        <div class="panel panel-trafic" id="panel-trafic">
+        <section class="panel panel-trafic" id="panel-trafic" aria-labelledby="trafic-heading">
             <div class="panel-header-wrapper">
                 <h2>
-                    <svg class="section-header-icon" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                        <line x1="12" y1="9" x2="12" y2="13"></line>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
-                    <span>Info-Trafic</span>
+                    <span data-ui-icon="warn" data-icon-size="21" data-icon-class="section-header-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
+                    <span id="trafic-heading">Info-Trafic</span>
                 </h2>
             </div>
             <div id="trafic-mode-pills" class="crowd-mode-bar trafic-mode-bar" role="group" aria-label="Mode de transport"></div>
-                <div id="alert-filter-badges" class="alert-filter-bar"></div>
+            <div id="alert-filter-badges" class="alert-filter-bar" role="group" aria-label="Filtrer par ligne"></div>
             <div id="alerts-container">
                 <div class="skeleton-list">
                     <div class="skeleton-line"></div>
@@ -47,24 +44,18 @@
                     <div class="skeleton-line"></div>
                 </div>
             </div>
-        </div>
+        </section>
 
         <!-- Panneau Principal : Accueil / Recherche / Prochains passages -->
-        <div class="panel panel-search is-empty" id="panel-search">
+        <section class="panel panel-search is-empty" id="panel-search" aria-label="Recherche et prochains passages">
             <!-- En-tête rose dégradé (affiché lorsqu'un arrêt est sélectionné) -->
             <div class="panel-header-wrapper stop-top-header" id="stop-top-header" style="display: none;">
                 <div class="header-actions-left">
                     <button type="button" class="btn-header-circle" onclick="clearStopSelection()" title="Retour à l'accueil" aria-label="Retour à l'accueil">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <line x1="19" y1="12" x2="5" y2="12"></line>
-                            <polyline points="12 19 5 12 12 5"></polyline>
-                        </svg>
+                        <span data-ui-icon="back" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     </button>
                     <button type="button" id="btn-header-help" class="btn-header-circle" onclick="openHelpModal()" title="Aide et fonctionnement" aria-label="Aide et fonctionnement">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                        </svg>
+                        <span data-ui-icon="help" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     </button>
                 </div>
 
@@ -75,15 +66,10 @@
 
                 <div class="header-actions-right">
                     <button type="button" id="btn-header-fav" class="btn-header-circle btn-fav-toggle" onclick="toggleCurrentStopFavorite()" title="Ajouter aux favoris" aria-label="Ajouter aux favoris">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-                        </svg>
+                        <span data-ui-icon="star" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     </button>
                     <button type="button" id="btn-header-search" class="btn-header-circle" onclick="reopenStopSearch()" title="Rechercher un autre arrêt" aria-label="Rechercher un autre arrêt">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="11" cy="11" r="8"></circle>
-                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                        </svg>
+                        <span data-ui-icon="search" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     </button>
                 </div>
             </div>
@@ -91,25 +77,12 @@
             <!-- Barre supérieure accueil (sans fond) : Gotify à gauche, partage natif à droite -->
             <div id="home-top-utility-bar" class="home-top-utility-bar">
                 <button type="button" id="btn-home-crowd-alert" class="home-utility-icon-btn" onclick="openCrowdAlertModal('alert')" title="Signaler ou voir une panne" aria-label="Signaler ou voir une panne">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                        <line x1="12" y1="9" x2="12" y2="13"></line>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
+                    <span data-ui-icon="warn" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
-                <button type="button" id="btn-home-itinerary" class="home-utility-icon-btn" onclick="openItineraryModal()" title="Rechercher un itinéraire" aria-label="Rechercher un itinéraire"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
-                    </svg></button>
+                <button type="button" id="btn-home-itinerary" class="home-utility-icon-btn" onclick="openItineraryModal()" title="Rechercher un itinéraire" aria-label="Rechercher un itinéraire"><span data-ui-icon="compass" data-icon-size="19" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span></button>
                 <span class="home-utility-spacer" aria-hidden="true"></span>
                 <button type="button" id="btn-home-share" class="home-utility-icon-btn" onclick="shareAppNative()" title="Partager l'application" aria-label="Partager l'application">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="18" cy="5" r="3"></circle>
-                        <circle cx="6" cy="12" r="3"></circle>
-                        <circle cx="18" cy="19" r="3"></circle>
-                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                    </svg>
+                    <span data-ui-icon="share" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
 
@@ -124,47 +97,33 @@
 
             <!-- Barre de recherche -->
             <div class="filter-group" id="stop-search-box">
-                <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="11" cy="11" r="8"></circle>
-                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                </svg>
-                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt ou une rue (ex: Jean Jaurès)" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
+                <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
+                <label for="stop-search-input" class="visually-hidden" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;">Chercher un arrêt ou une rue</label>
+                <input type="text" id="stop-search-input" placeholder="Chercher un arrêt ou une rue (ex: Jean Jaurès)" autocomplete="off" oninput="searchStops()" onkeydown="handleStopSearchKeydown(event)">
                 <button type="button" id="nearby-search-btn" class="nearby-input-btn" onclick="openNearbyModal()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                        <circle cx="12" cy="10" r="3"></circle>
-                    </svg>
+                    <span data-ui-icon="pin" data-icon-size="16" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
                 <button type="button" id="clear-stop-input" class="clear-input-btn" onclick="clearSearchInputText()" style="display: none;" aria-label="Effacer la saisie">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="14" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
                 <ul id="stop-results" class="stop-list" style="display: none;"></ul>
             </div>
 
             <!-- Conteneur principal (Accueil avec Dernier arrêt + Favoris, ou Cartes d'horaires) -->
-            <div id="stop-schedule-container"></div>
-        </div>
-    </div>
+            <div id="stop-schedule-container" aria-live="polite"></div>
+        </section>
+    </main>
 
     <!-- Modale de proximité -->
     <div id="nearby-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nearby-modal-title">
         <div class="modal-content fullscreen-modal-content nearby-modal-content">
             <div class="fullscreen-modal-header nearby-modal-header">
                 <div class="fullscreen-modal-title-wrap nearby-modal-title-wrap">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                        <circle cx="12" cy="10" r="3"></circle>
-                    </svg>
+                    <span data-ui-icon="pin" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <h3 id="nearby-modal-title">Arrêts à proximité</h3>
                 </div>
                 <button type="button" class="fullscreen-modal-close nearby-modal-close" onclick="closeNearbyModal()" aria-label="Fermer">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
             <div id="nearby-results" class="fullscreen-modal-body nearby-results-body">
@@ -178,18 +137,11 @@
         <div class="modal-content fullscreen-modal-content">
             <div class="fullscreen-modal-header">
                 <div class="fullscreen-modal-title-wrap">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
+                    <span data-ui-icon="help" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <h3 id="help-modal-title">Comment ça marche ?</h3>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeHelpModal()" aria-label="Fermer">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
             <div class="fullscreen-modal-body help-modal-body">
@@ -317,16 +269,11 @@
         <div class="modal-content gotify-modal-content">
             <div class="fullscreen-modal-header">
                 <div class="fullscreen-modal-title-wrap">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-                    </svg>
+                    <span data-ui-icon="feedback" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <h3 id="gotify-modal-title">Envoyer une suggestion</h3>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeGotifyModal()" aria-label="Fermer">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
             <form id="gotify-feedback-form" class="fullscreen-modal-body gotify-form-body" onsubmit="submitGotifyFeedback(event)">
@@ -355,17 +302,11 @@
         <div class="modal-content fullscreen-modal-content itinerary-modal-content">
             <div class="fullscreen-modal-header">
                 <div class="fullscreen-modal-title-wrap">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
-                    </svg>
+                    <span data-ui-icon="compass" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <h3 id="itinerary-modal-title">Recherche d'itinéraire</h3>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeItineraryModal()" aria-label="Fermer">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
             <div class="fullscreen-modal-body itin-modal-body">
@@ -373,22 +314,13 @@
                     <div class="itin-field-group itin-field-from">
                         <label for="itin-from-input" class="itin-label">Départ</label>
                         <div class="filter-group itin-search-box">
-                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <circle cx="11" cy="11" r="8"></circle>
-                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                            </svg>
+                            <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             <input type="text" id="itin-from-input" placeholder="Arrêt ou rue de départ (ex: Arènes)" autocomplete="off" onfocus="onItineraryStopInput('from', event)" oninput="onItineraryStopInput('from', event)">
                             <button type="button" id="itin-nearby-btn" class="nearby-input-btn" onclick="locateItineraryDeparture()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                                    <circle cx="12" cy="10" r="3"></circle>
-                                </svg>
+                                <span data-ui-icon="pin" data-icon-size="16" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             </button>
                             <button type="button" id="itin-clear-from" class="clear-input-btn" onclick="clearItineraryStopInput('from')" style="display: none;" aria-label="Effacer le départ">
-                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                                </svg>
+                                <span data-ui-icon="close" data-icon-size="14" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             </button>
                             <ul id="itin-from-suggestions" class="stop-list itin-stop-list" style="display: none;"></ul>
                         </div>
@@ -397,16 +329,10 @@
                     <div class="itin-field-group itin-field-to">
                         <label for="itin-to-input" class="itin-label">Arrivée</label>
                         <div class="filter-group itin-search-box">
-                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <circle cx="11" cy="11" r="8"></circle>
-                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                            </svg>
+                            <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             <input type="text" id="itin-to-input" placeholder="Arrêt ou rue d'arrivée" autocomplete="off" onfocus="onItineraryStopInput('to', event)" oninput="onItineraryStopInput('to', event)">
                             <button type="button" id="itin-clear-to" class="clear-input-btn" onclick="clearItineraryStopInput('to')" style="display: none;" aria-label="Effacer l'arrivée">
-                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                                </svg>
+                                <span data-ui-icon="close" data-icon-size="14" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             </button>
                             <ul id="itin-to-suggestions" class="stop-list itin-stop-list" style="display: none;"></ul>
                         </div>
@@ -421,7 +347,7 @@
                 </form>
 
                                 <div id="itin-strategy-bar" class="itin-tabs-bar hidden" role="tablist" aria-label="Filtre de trajets">
-                    <button type="button" id="itin-mode-all" role="tab" aria-selected="true" class="itin-tab-btn is-active" onclick="setItineraryMode('all')">
+                    <button type="button" id="itin-mode-all" role="tab" aria-controls="itin-results" aria-selected="true" class="itin-tab-btn is-active" onclick="setItineraryMode('all')">
                         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <line x1="8" y1="6" x2="21" y2="6"></line>
                             <line x1="8" y1="12" x2="21" y2="12"></line>
@@ -432,19 +358,12 @@
                         </svg>
                         <span>Tous</span>
                     </button>
-                    <button type="button" id="itin-mode-fastest" role="tab" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('fastest')">
-                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                        </svg>
+                    <button type="button" id="itin-mode-fastest" role="tab" aria-controls="itin-results" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('fastest')">
+                        <span data-ui-icon="bolt" data-icon-size="15" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                         <span>Rapide</span>
                     </button>
-                    <button type="button" id="itin-mode-zen" role="tab" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('zen')">
-                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path>
-                            <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
-                            <line x1="9" y1="9" x2="9.01" y2="9"></line>
-                            <line x1="15" y1="9" x2="15.01" y2="9"></line>
-                        </svg>
+                    <button type="button" id="itin-mode-zen" role="tab" aria-controls="itin-results" aria-selected="false" class="itin-tab-btn" onclick="setItineraryMode('zen')">
+                        <span data-ui-icon="zen" data-icon-size="15" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                         <span>Zen</span>
                     </button>
                 </div>
@@ -463,30 +382,23 @@
         <div class="modal-content fullscreen-modal-content crowd-alert-modal-content">
             <div class="fullscreen-modal-header">
                 <div class="fullscreen-modal-title-wrap">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                        <line x1="12" y1="9" x2="12" y2="13"></line>
-                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                    </svg>
+                    <span data-ui-icon="warn" data-icon-size="20" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                     <div class="crowd-modal-title-stack">
                         <h3 id="crowd-alert-modal-title">Alertes communauté</h3>
                         <p id="crowd-alert-modal-subtitle" class="crowd-modal-subtitle">Non transmis à Tisséo, limité aux utilisateurs de l'application</p>
                     </div>
                 </div>
                 <button type="button" class="fullscreen-modal-close" onclick="closeCrowdAlertModal()" aria-label="Fermer">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
+                    <span data-ui-icon="close" data-icon-size="18" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                 </button>
             </div>
 
             <div class="fullscreen-modal-body crowd-alert-body">
                 <div class="itin-tabs-bar" role="tablist" aria-label="Onglets alertes">
-                    <button type="button" id="crowd-tab-alert" role="tab" aria-selected="true" class="itin-tab-btn is-active" onclick="switchCrowdAlertTab('alert')">
+                    <button type="button" id="crowd-tab-alert" role="tab" aria-controls="crowd-panel-alert" aria-selected="true" class="itin-tab-btn is-active" onclick="switchCrowdAlertTab('alert')">
                         <span>Alerter</span>
                     </button>
-                    <button type="button" id="crowd-tab-view" role="tab" aria-selected="false" class="itin-tab-btn" onclick="switchCrowdAlertTab('view')">
+                    <button type="button" id="crowd-tab-view" role="tab" aria-controls="crowd-panel-view" aria-selected="false" class="itin-tab-btn" onclick="switchCrowdAlertTab('view')">
                         <span>Voir</span>
                     </button>
                 </div>
@@ -495,16 +407,10 @@
                     <div class="itin-field-group">
                         <label for="crowd-stop-input" class="itin-label">Arrêt</label>
                         <div class="filter-group itin-search-box">
-                            <svg class="search-input-lead-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <circle cx="11" cy="11" r="8"></circle>
-                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                            </svg>
+                            <span data-ui-icon="search" data-icon-size="18" data-icon-class="search-input-lead-icon" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             <input type="text" id="crowd-stop-input" placeholder="Chercher un arrêt (ex: Jean Jaurès)" autocomplete="off" oninput="onCrowdStopSearchInput()">
                             <button type="button" id="crowd-nearby-btn" class="nearby-input-btn" onclick="locateCrowdStop()" title="Arrêts à proximité" aria-label="Arrêts à proximité">
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                                    <circle cx="12" cy="10" r="3"></circle>
-                                </svg>
+                                <span data-ui-icon="pin" data-icon-size="16" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                             </button>
                             <ul id="crowd-stop-suggestions" class="stop-list" style="display: none;"></ul>
                         </div>
@@ -518,9 +424,9 @@
                     <div class="itin-field-group" id="crowd-category-group" style="display:none;">
                     <span class="itin-label">Nature du signalement</span>
                     <div id="crowd-category-pills" class="crowd-category-bar" role="group" aria-label="Nature du signalement">
-                    <button type="button" class="crowd-category-btn is-active" data-category="outage" onclick="setCrowdCategory('outage')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Panne</span></button>
-                    <button type="button" class="crowd-category-btn" data-category="skipped_stop" onclick="setCrowdCategory('skipped_stop')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="6" y1="18" x2="18" y2="6"/></svg><span>Arrêt non desservi</span></button>
-                    <button type="button" class="crowd-category-btn" data-category="pmr_access" onclick="setCrowdCategory('pmr_access')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="5" r="2"/><path d="M11 7l1.5 6h4.5l2 5"/><path d="M12.5 13H9.5"/><path d="M7.5 11.5a5.5 5.5 0 1 0 7.2 5.2"/></svg><span>Accès handicapés</span></button>
+                    <button type="button" class="crowd-category-btn is-active" data-category="outage" onclick="setCrowdCategory('outage')"><span data-ui-icon="warn" data-icon-size="15" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span><span>Panne</span></button>
+                    <button type="button" class="crowd-category-btn" data-category="skipped_stop" onclick="setCrowdCategory('skipped_stop')"><span data-ui-icon="ban" data-icon-size="15" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span><span>Arrêt non desservi</span></button>
+                    <button type="button" class="crowd-category-btn" data-category="pmr_access" onclick="setCrowdCategory('pmr_access')"><span data-ui-icon="pmr" data-icon-size="15" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span><span>Accès handicapés</span></button>
                     </div>
                     </div>
 
@@ -557,10 +463,7 @@
                             <div class="crowd-prox-header">
                                 <span class="itin-label">Mon secteur (GPS 100 % local)</span>
                                 <button type="button" id="crowd-locate-sector-btn" class="crowd-locate-btn" onclick="locateCrowdUserSector()">
-                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                                        <circle cx="12" cy="10" r="3"></circle>
-                                    </svg>
+                                    <span data-ui-icon="pin" data-icon-size="14" style="display:inline-flex;align-items:center;line-height:0;pointer-events:none;"></span>
                                     <span id="crowd-locate-sector-label">Se localiser</span>
                                 </button>
                             </div>
@@ -585,134 +488,6 @@
     </div>
 
     <script src="/script.js?v=v1797553403"></script>
-    <script>
-        (function() {
-            if (window.__tisseoNavHierarchyV1) return;
-            window.__tisseoNavHierarchyV1 = true;
-
-            // Niveaux hiérarchiques : 0 = home, 1 = stop, 2 = panel (fils de l'arrêt)
-            let currentLevel = 0;
-            let ignoreNextPop = false;
-            const openModals = new Set();
-
-            function pushLevel(level, tag) {
-                if (ignoreNextPop) return;
-                try {
-                    history.pushState({
-                        __tisseoNav: true,
-                        level,
-                        tag
-                    }, "", location.href);
-                    currentLevel = level;
-                } catch (e) {}
-            }
-
-            function closeTopModalOnly() {
-                const arr = Array.from(openModals);
-                if (!arr.length) return false;
-                const el = arr[arr.length - 1];
-                openModals.delete(el);
-                if (el && el.style) el.style.display = "none";
-                if (el && el.classList) el.classList.remove("open", "active", "show");
-                if (el && typeof el.close === "function" && el.open) {
-                    try {
-                        el.close();
-                    } catch (e) {}
-                }
-                return true;
-            }
-
-            function applyLevelUI(level) {
-                currentLevel = level;
-                const panel = document.getElementById("stop-panel") || document.getElementById("side-panel") || document.querySelector("[data-stop-panel]");
-                const stopView = document.getElementById("stop-view") || document.querySelector("[data-stop-view]");
-
-                if (level < 2 && panel) {
-                    panel.classList.remove("open", "active", "show");
-                    if (panel.dataset && panel.dataset.hideOnBack === "1") panel.style.display = "none";
-                }
-                if (level < 1) {
-                    if (panel) {
-                        panel.classList.remove("open", "active", "show");
-                    }
-                    if (stopView) {
-                        stopView.classList.remove("open", "active", "show");
-                    }
-                    document.body.classList.remove("stop-active", "panel-open");
-                } else if (level === 1) {
-                    document.body.classList.remove("panel-open");
-                    document.body.classList.add("stop-active");
-                }
-            }
-
-            // Initialise l'état racine si absent
-            try {
-                if (!history.state || !history.state.__tisseoNav) {
-                    history.replaceState({
-                        __tisseoNav: true,
-                        level: 0,
-                        tag: "home"
-                    }, "", location.href);
-                } else {
-                    currentLevel = Number(history.state.level || 0);
-                }
-            } catch (e) {}
-
-            // Détecte l'ouverture des modales via MutationObserver ou attributs/classes
-            const observer = new MutationObserver((mutations) => {
-                for (const m of mutations) {
-                    const el = m.target;
-                    if (!(el instanceof HTMLElement)) continue;
-                    const isModal = el.matches('[role="dialog"], .modal, .modal-backdrop, [data-modal]');
-                    if (!isModal) continue;
-                    const hidden = (el.style.display === "none") || (getComputedStyle(el).display === "none") || (getComputedStyle(el).visibility === "hidden");
-                    if (!hidden) {
-                        if (!openModals.has(el)) {
-                            openModals.add(el);
-                            pushLevel(currentLevel, "modal");
-                        }
-                    } else {
-                        openModals.delete(el);
-                    }
-                }
-            });
-
-            document.addEventListener("DOMContentLoaded", () => {
-                observer.observe(document.body, {
-                    attributes: true,
-                    subtree: true,
-                    attributeFilter: ["style", "class", "open"]
-                });
-            });
-
-            // Détecte les clics ouvrant la vue arrêt ou le panneau (fils de l'arrêt)
-            document.addEventListener("click", (ev) => {
-                const targetEl = ev.target instanceof Element ? ev.target : null;
-                if (!targetEl) return;
-                if (targetEl.closest("[data-open-panel], .open-panel, #open-panel")) {
-                    if (currentLevel < 1) pushLevel(1, "stop");
-                    pushLevel(2, "panel");
-                } else if (targetEl.closest("[data-open-stop], .stop-item, .search-result-stop")) {
-                    pushLevel(1, "stop");
-                }
-            }, true);
-
-            window.addEventListener("popstate", (ev) => {
-                // 1. Si une modale est ouverte, la fermer d'abord
-                if (closeTopModalOnly()) {
-                    return;
-                }
-                // 2. Sinon revenir au niveau précédent (panneau -> arrêt -> home)
-                const st = ev.state && ev.state.__tisseoNav ? ev.state : null;
-                const targetLevel = st ? Math.max(0, Number(st.level || 0)) : Math.max(0, currentLevel - 1);
-                ignoreNextPop = true;
-                applyLevelUI(targetLevel);
-                setTimeout(() => {
-                    ignoreNextPop = false;
-                }, 0);
-            });
-        })();
-    </script>
 </body>
 
 </html>

@@ -1,20 +1,55 @@
 
-const _smoothFrameTimers = new Map();
-function _smoothCoalesce(key, fn, delayMs = 24) {
-    if (typeof fn !== 'function') return;
-    if (_smoothFrameTimers.has(key)) {
-        clearTimeout(_smoothFrameTimers.get(key));
-    }
-    const t = setTimeout(() => {
-        _smoothFrameTimers.delete(key);
-        requestAnimationFrame(() => {
-            try { fn(); } catch (_) {}
-        });
-    }, delayMs);
-    _smoothFrameTimers.set(key, t);
+// --- FONCTIONS COMMUNES ---
+const _UI_ICONS_SVG = {
+    pin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+    close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+    search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+    warn: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+    help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+    compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+    back: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+    feedback: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    zen: '<path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+    ban: '<circle cx="12" cy="12" r="9"/><line x1="6" y1="18" x2="18" y2="6"/>',
+    pmr: '<circle cx="11" cy="5" r="2"/><path d="M11 7l1.5 6h4.5l2 5"/><path d="M12.5 13H9.5"/><path d="M7.5 11.5a5.5 5.5 0 1 0 7.2 5.2"/>'
+};
+
+function renderUiIconSvg(name, size = 18, extraClass = '') {
+    const inner = _UI_ICONS_SVG[name];
+    if (!inner) return '';
+    const clsAttr = extraClass ? ` class="${extraClass}"` : '';
+    const sw = name === 'pmr' ? '2.1' : (name === 'close' ? '2.5' : '2.25');
+    return `<svg${clsAttr} viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;">${inner}</svg>`;
 }
 
-// --- FONCTIONS COMMUNES ---
+function hydrateTemplateSvgSlots() {
+    document.querySelectorAll('[data-ui-icon]').forEach((el) => {
+        const name = el.getAttribute('data-ui-icon');
+        const sz = parseInt(el.getAttribute('data-icon-size') || '18', 10) || 18;
+        const cls = el.getAttribute('data-icon-class') || '';
+        const svgHtml = renderUiIconSvg(name, sz, cls);
+        if (!svgHtml) return;
+        const tpl = document.createElement('template');
+        tpl.innerHTML = svgHtml.trim();
+        const svgEl = tpl.content.firstElementChild;
+        if (svgEl) {
+            svgEl.setAttribute('data-ui-icon', name);
+            svgEl.setAttribute('data-icon-size', String(sz));
+            if (cls) svgEl.setAttribute('data-icon-class', cls);
+            el.replaceWith(svgEl);
+        }
+    });
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', hydrateTemplateSvgSlots, { once: true });
+} else {
+    hydrateTemplateSvgSlots();
+}
+
 
 let selectedRouteFilters = new Map(); // routeName -> 'all' | dirKey ('0' | '1' | ...)
 let routeDirectionsMap = new Map();   // routeName -> [{ dir_key, label }, ...]
@@ -32,25 +67,26 @@ function prefersReducedMotion() {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+let _memSavedState = null;
+window.addEventListener('storage', (ev) => {
+    if (!ev || ev.key === STORAGE_KEY) _memSavedState = null;
+    if (ev && ev.key && _jsonStorageMem.has(ev.key)) _jsonStorageMem.delete(ev.key);
+});
 function getSavedState() {
+    if (_memSavedState !== null) return _memSavedState;
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw);
-        return (parsed && typeof parsed === 'object') ? parsed : {};
-    } catch (e) {
-        return {};
-    }
+        const parsed = raw ? JSON.parse(raw) : {};
+        _memSavedState = (parsed && typeof parsed === 'object') ? parsed : {};
+        return _memSavedState;
+    } catch (e) { _memSavedState = {}; return _memSavedState; }
 }
-
 function updateSavedState(patch) {
     try {
-        const current = getSavedState();
-        const next = { ...current, ...patch };
+        const next = { ...getSavedState(), ...patch };
+        _memSavedState = next;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch (e) {
-        // Navigation privée ou stockage indisponible
-    }
+    } catch (e) {}
 }
 
 function getLastStopFromState() {
@@ -572,7 +608,6 @@ function renderQuaiCycleButtonHtml() {
     return `<button type="button" class="btn-quai-cycle${activeCls}" data-quai-mode="${selectedQuaiMode}"${displayStyle} onclick="cycleQuaiFilter()" title="Filtrer par quai (${sym})" aria-label="Filtrer par quai">${renderQuaiIconSvg(selectedQuaiMode)}</button>`;
 }
 
-
 function _updateEmptyFilterCardTheo(emptyEl, stopId, visibleList) {
     if (!emptyEl) return;
     const sid = stopId || (typeof currentFilteredStopId !== 'undefined' && currentFilteredStopId) || (document.body.dataset.stopId || '');
@@ -581,7 +616,6 @@ function _updateEmptyFilterCardTheo(emptyEl, stopId, visibleList) {
         : '';
     emptyEl.innerHTML = '<div>Aucun passage prévu pour cette sélection.</div>' + theoHtml;
 }
-
 
 function withPreservedScroll(anchorEl, mutateFn) {
     if (typeof mutateFn !== 'function') return;
@@ -858,7 +892,6 @@ function applyRouteFilter() {
     }
 }
 
-
 function getRealArrivalTimestamp(s) {
     if (!s || typeof s !== 'object') return 0;
     return (Number(s.arrival_time) || 0) + (Number(s.delay) || 0);
@@ -1037,27 +1070,25 @@ function formatServerUpdatedLabel() {
     return `Mis à jour le ${dateStr} à ${timeStr}`;
 }
 
-
-
 const _FUTURE_SCHED_CACHE_KEY = 'tisseo_nano_future_schedules_v2';
 const _TRIP_CACHE_KEY = 'tisseo_nano_trip_cache_v1';
 try { localStorage.removeItem('tisseo_nano_future_schedules_v1'); } catch (_) {}
 
+const _jsonStorageMem = new Map();
 function _readJsonStorage(key, fallback) {
+    if (_jsonStorageMem.has(key)) return _jsonStorageMem.get(key);
     try {
         const raw = localStorage.getItem(key);
-        if (!raw) return fallback;
+        if (!raw) { _jsonStorageMem.set(key, fallback); return fallback; }
         const parsed = JSON.parse(raw);
-        return (parsed && typeof parsed === 'object') ? parsed : fallback;
-    } catch (_) {
-        return fallback;
-    }
+        const val = (parsed && typeof parsed === 'object') ? parsed : fallback;
+        _jsonStorageMem.set(key, val);
+        return val;
+    } catch (_) { return fallback; }
 }
-
 function _writeJsonStorage(key, obj) {
-    try {
-        localStorage.setItem(key, JSON.stringify(obj));
-    } catch (_) {}
+    _jsonStorageMem.set(key, obj);
+    try { localStorage.setItem(key, JSON.stringify(obj)); } catch (_) {}
 }
 
 function _scheduleEntryKey(s) {
@@ -1101,7 +1132,6 @@ function getCachedFutureSchedules(stopId) {
     }
     return valid;
 }
-
 
 const _PREFETCHED_TRIP_AT = new Map();
 
@@ -1155,7 +1185,6 @@ function saveTripStopsCache(tripId, stops) {
     _writeJsonStorage(_TRIP_CACHE_KEY, store);
 }
 
-
 function escapeHtml(val) {
     return String(val == null ? '' : val)
         .replace(/&/g, '&amp;')
@@ -1182,7 +1211,6 @@ function syncNextTheoreticalFromHeader(res, stopId) {
         }
     } catch (_) {}
 }
-
 
 function formatHomeTheoreticalFallbackText(stopId, routeFilterStr) {
     if (typeof getNextTheoreticalForStop !== 'function') return '';
@@ -1576,7 +1604,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 });
 
-
 // ==========================================
 // --- LOGIQUE SPECIFIQUE : INDEX & ACCUEIL ---
 // ==========================================
@@ -1762,20 +1789,7 @@ window.toggleAlertFilter = function(routeName) {
 };
 
 function _renderTrafficCrowdCard(a, i) {
-    const rawLines = (typeof _crowdAlertLinesList === 'function' ? _crowdAlertLinesList(a) : []).slice(0, 6);
-    const badgesHtml = rawLines.length && typeof _crowdLineBadgeHtml === 'function'
-        ? `<span class="stop-badges crowd-view-badges">${rawLines.map(_crowdLineBadgeHtml).join('')}</span>`
-        : '';
-    const busTxt = a.vehicle_ref ? ' • Bus' : '';
-    const catLabel = typeof _crowdCategoryLabel === 'function' ? _crowdCategoryLabel(a.category) : 'Panne';
-    const stopLabel = `${a.stop_name || a.stop_id}${busTxt}`;
-    const distTxt = (typeof crowdUserCoords !== 'undefined' && crowdUserCoords && typeof a.distance_km === 'number')
-        ? `${formatNearbyDistance(a.distance_km)} • ` : '';
-    const conf = a.confirmations || 1;
-    const ageTxt = _crowdFormatAge(a);
-    const thumbSvg = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
-    const crossSvg = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    return `<div class="departure-card crowd-alert-card trafic-crowd-card" style="--stagger-idx:${Math.min(i, 8)};"><div class="dep-card-main"><div class="crowd-alert-line-type"><span class="crowd-type-lead">${_crowdTypeLeadingIconSvg(a.category)}<span class="crowd-type-title">${catLabel}</span></span>${badgesHtml}</div><div class="crowd-alert-line-stop">${stopLabel}</div><div class="dep-card-sub">${distTxt}${conf} confirmation${conf > 1 ? 's' : ''} • ${ageTxt}</div></div><div class="crowd-card-actions"><button type="button" class="crowd-round-btn is-confirm" onclick="confirmCrowdAlert('${a.id}')" title="Confirmer" aria-label="Confirmer">${thumbSvg}</button><button type="button" class="crowd-round-btn is-resolve" onclick="resolveCrowdAlert('${a.id}')" title="Réduire la durée de moitié" aria-label="Réduire la durée de moitié">${crossSvg}</button></div></div>`;
+    return _crowdCardHtml(a, { extraClass: 'trafic-crowd-card', staggerIdx: i, distPrefix: true });
 }
 
 function renderAlerts(alertsToRender) {
@@ -2524,212 +2538,71 @@ function isStreetSearchItem(item) {
     return item.kind === 'street' || (!item.stop_id && Boolean(item.street_name || item.label));
 }
 
+function computeNearestStopsByName(catalog, lat, lon, limit = NEARBY_RESULTS_LIMIT) {
+    const sorted = catalog.map(s => ({ stop_id: s.stop_id, stop_name: s.stop_name, routes: Array.isArray(s.routes) ? s.routes : [], distance: haversineKm(lat, lon, s.lat, s.lon) })).sort((a, b) => a.distance - b.distance);
+    const byName = new Map();
+    for (const s of sorted) {
+        const key = (s.stop_name || '').trim().toLowerCase();
+        if (!key) continue;
+        const ex = byName.get(key);
+        if (!ex) byName.set(key, { stop_id: s.stop_id, stop_name: s.stop_name, routes: [...s.routes], distance: s.distance });
+        else {
+            const seen = new Set(ex.routes.map(r => (typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r)))));
+            for (const r of s.routes) {
+                const rk = typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r));
+                if (!seen.has(rk)) { seen.add(rk); ex.routes.push(r); }
+            }
+            if ((!ex.routes.length || String(ex.stop_id).startsWith('stop_area:')) && s.routes.length) ex.stop_id = s.stop_id;
+        }
+    }
+    return Array.from(byName.values()).slice(0, limit);
+}
+function renderNearbyStopsListHtml(nearest) {
+    return nearest.map((s, i) => {
+        const safeName = s.stop_name.replace(/'/g, "\'");
+        const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0 ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>` : '';
+        return `<div class="nearby-item" style="--stagger-idx:${i};" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')"><div class="nearby-item-main"><span class="nearby-name">${escapeHtml(s.stop_name)}</span>${badgesHtml}</div><div class="nearby-item-right"><span class="nearby-distance">${formatNearbyDistance(s.distance)}</span><svg class="nearby-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg></div></div>`;
+    }).join('');
+}
 async function renderNearbyStopsForCoords(lat, lon, resultsDiv, emptyLabel = 'Aucun arrêt trouvé à proximité.') {
     try {
-        const catalog = await getStopsGeoCatalog();
-        const sorted = catalog
-            .map(s => ({
-                stop_id: s.stop_id,
-                stop_name: s.stop_name,
-                routes: Array.isArray(s.routes) ? s.routes : [],
-                distance: haversineKm(lat, lon, s.lat, s.lon)
-            }))
-            .sort((a, b) => a.distance - b.distance);
-
-        const byName = new Map();
-        for (const s of sorted) {
-            const key = (s.stop_name || '').trim().toLowerCase();
-            if (!key) continue;
-            const existing = byName.get(key);
-            if (!existing) {
-                byName.set(key, {
-                    stop_id: s.stop_id,
-                    stop_name: s.stop_name,
-                    routes: [...s.routes],
-                    distance: s.distance
-                });
-            } else {
-                const seenRoutes = new Set(existing.routes.map(r => (typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r)))));
-                for (const r of s.routes) {
-                    const rk = typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r));
-                    if (!seenRoutes.has(rk)) {
-                        seenRoutes.add(rk);
-                        existing.routes.push(r);
-                    }
-                }
-                if ((!existing.routes.length || String(existing.stop_id).startsWith('stop_area:')) && s.routes.length) {
-                    existing.stop_id = s.stop_id;
-                }
-            }
-        }
-        const nearest = Array.from(byName.values()).slice(0, NEARBY_RESULTS_LIMIT);
-
-        if (nearest.length === 0) {
-            resultsDiv.innerHTML = `<div class="nearby-status">${escapeHtml(emptyLabel)}</div>`;
-            return;
-        }
-
-        let html = '';
-        nearest.forEach((s, i) => {
-            const safeName = s.stop_name.replace(/'/g, "\\'");
-            const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0
-                ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>`
-                : '';
-            html += `
-                <div class="nearby-item" style="--stagger-idx:${i};" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')">
-                    <div class="nearby-item-main">
-                        <span class="nearby-name">${escapeHtml(s.stop_name)}</span>
-                        ${badgesHtml}
-                    </div>
-                    <div class="nearby-item-right">
-                        <span class="nearby-distance">${formatNearbyDistance(s.distance)}</span>
-                        <svg class="nearby-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polyline points="9 18 15 12 9 6"></polyline>
-                        </svg>
-                    </div>
-                </div>
-            `;
-        });
-        resultsDiv.innerHTML = html;
-    } catch (e) {
-        resultsDiv.innerHTML = '<div class="nearby-status is-error">Erreur lors de la recherche des arrêts.</div>';
-    }
+        const nearest = computeNearestStopsByName(await getStopsGeoCatalog(), lat, lon, NEARBY_RESULTS_LIMIT);
+        resultsDiv.innerHTML = nearest.length ? renderNearbyStopsListHtml(nearest) : `<div class="nearby-status">${escapeHtml(emptyLabel)}</div>`;
+    } catch (e) { resultsDiv.innerHTML = '<div class="nearby-status is-error">Erreur lors de la recherche des arrêts.</div>'; }
 }
-
-window.openNearbyModalForCoords = async function(lat, lon, label = '', target = null) {
-    const latNum = parseFloat(lat);
-    const lonNum = parseFloat(lon);
+window.openNearbyModalForCoords = async function(lat, lon, label = '') {
+    const latNum = parseFloat(lat), lonNum = parseFloat(lon);
     if (Number.isNaN(latNum) || Number.isNaN(lonNum)) return;
-
-    nearbySelectionTarget = target;
+    nearbySelectionTarget = null;
     const modal = document.getElementById('nearby-modal');
     if (!modal) return;
     const titleEl = document.getElementById('nearby-modal-title');
-    if (titleEl) {
-        titleEl.textContent = label ? `Arrêts proches — ${label}` : 'Arrêts à proximité';
-    }
-    modal.style.zIndex = target ? '2200' : '';
-    modal.classList.remove('is-closing');
-    delete modal.dataset.closing;
-    modal.style.display = 'block';
-
+    if (titleEl) titleEl.textContent = label ? `Arrêts proches — ${label}` : 'Arrêts à proximité';
+    modal.style.zIndex = ''; modal.classList.remove('is-closing'); delete modal.dataset.closing; modal.style.display = 'block';
     const resultsDiv = document.getElementById('nearby-results');
     if (!resultsDiv) return;
-    resultsDiv.innerHTML = `
-        <div class="nearby-status">
-            <p>Recherche des arrêts les plus proches…</p>
-        </div>
-        ${renderSkeleton(6)}
-    `;
+    resultsDiv.innerHTML = `<div class="nearby-status"><p>Recherche des arrêts les plus proches…</p></div>${renderSkeleton(6)}`;
     await renderNearbyStopsForCoords(latNum, lonNum, resultsDiv, 'Aucun arrêt trouvé près de cette rue.');
 };
-
 window.openNearbyModal = function(target = null) {
     nearbySelectionTarget = target;
     const modal = document.getElementById('nearby-modal');
     if (!modal) return;
     const titleEl = document.getElementById('nearby-modal-title');
     if (titleEl) titleEl.textContent = 'Arrêts à proximité';
-    modal.style.zIndex = target ? '2200' : '';
-    modal.classList.remove('is-closing');
-    delete modal.dataset.closing;
-    modal.style.display = 'block';
+    modal.style.zIndex = target ? '2200' : ''; modal.classList.remove('is-closing'); delete modal.dataset.closing; modal.style.display = 'block';
     const resultsDiv = document.getElementById('nearby-results');
-    resultsDiv.innerHTML = `
-        <div class="nearby-status">
-            <p>Recherche de votre position…</p>
-            <small>(Veuillez accepter la demande de géolocalisation)</small>
-            <small class="nearby-privacy-note">Votre position reste 100 % sur votre appareil et n'est jamais envoyée au serveur.</small>
-        </div>
-        ${renderSkeleton(6)}
-    `;
-
-    if (!navigator.geolocation) {
-        resultsDiv.innerHTML = '<div class="nearby-status is-error">La géolocalisation n\'est pas supportée par votre navigateur.</div>';
-        return;
-    }
-
-    // Téléchargement du catalogue en parallèle de l'acquisition GPS
+    resultsDiv.innerHTML = `<div class="nearby-status"><p>Recherche de votre position…</p><small>(Veuillez accepter la demande de géolocalisation)</small><small class="nearby-privacy-note">Votre position reste 100 % sur votre appareil et n'est jamais envoyée au serveur.</small></div>${renderSkeleton(6)}`;
+    if (!navigator.geolocation) { resultsDiv.innerHTML = '<div class="nearby-status is-error">La géolocalisation n\'est pas supportée par votre navigateur.</div>'; return; }
     const catalogPromise = getStopsGeoCatalog();
-
     navigator.geolocation.getCurrentPosition(async (position) => {
-        const lat = position.coords.latitude;
-        const lon = position.coords.longitude;
-        if (typeof crowdUserCoords !== 'undefined') { crowdUserCoords = { lat, lon }; }
-
+        const lat = position.coords.latitude, lon = position.coords.longitude;
+        if (typeof crowdUserCoords !== 'undefined') crowdUserCoords = { lat, lon };
         try {
-            const catalog = await catalogPromise;
-            const sorted = catalog
-                .map(s => ({
-                    stop_id: s.stop_id,
-                    stop_name: s.stop_name,
-                    routes: Array.isArray(s.routes) ? s.routes : [],
-                    distance: haversineKm(lat, lon, s.lat, s.lon)
-                }))
-                .sort((a, b) => a.distance - b.distance);
-
-            const byName = new Map();
-            for (const s of sorted) {
-                const key = (s.stop_name || '').trim().toLowerCase();
-                if (!key) continue;
-                const existing = byName.get(key);
-                if (!existing) {
-                    byName.set(key, {
-                        stop_id: s.stop_id,
-                        stop_name: s.stop_name,
-                        routes: [...s.routes],
-                        distance: s.distance
-                    });
-                } else {
-                    const seenRoutes = new Set(existing.routes.map(r => (typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r)))));
-                    for (const r of s.routes) {
-                        const rk = typeof r === 'string' ? r : (r.route_name || r.name || r.route_id || JSON.stringify(r));
-                        if (!seenRoutes.has(rk)) {
-                            seenRoutes.add(rk);
-                            existing.routes.push(r);
-                        }
-                    }
-                    if ((!existing.routes.length || String(existing.stop_id).startsWith('stop_area:')) && s.routes.length) {
-                        existing.stop_id = s.stop_id;
-                    }
-                }
-            }
-            const nearest = Array.from(byName.values()).slice(0, NEARBY_RESULTS_LIMIT);
-
-            if (nearest.length === 0) {
-                resultsDiv.innerHTML = '<div class="nearby-status">Aucun arrêt trouvé à proximité.</div>';
-                return;
-            }
-
-            let html = '';
-            nearest.forEach((s, i) => {
-                const safeName = s.stop_name.replace(/'/g, "\'");
-                const badgesHtml = Array.isArray(s.routes) && s.routes.length > 0
-                    ? `<div class="nearby-routes">${renderStopBadges(s.routes)}</div>`
-                    : '';
-                html += `
-                    <div class="nearby-item" style="--stagger-idx:${i};" onclick="selectNearbyStop('${s.stop_id}', '${safeName}')">
-                        <div class="nearby-item-main">
-                            <span class="nearby-name">${s.stop_name}</span>
-                            ${badgesHtml}
-                        </div>
-                        <div class="nearby-item-right">
-                            <span class="nearby-distance">${formatNearbyDistance(s.distance)}</span>
-                            <svg class="nearby-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <polyline points="9 18 15 12 9 6"></polyline>
-                            </svg>
-                        </div>
-                    </div>
-                `;
-            });
-            resultsDiv.innerHTML = html;
-
-        } catch (e) {
-            resultsDiv.innerHTML = '<div class="nearby-status is-error">Erreur lors de la recherche des arrêts.</div>';
-        }
-    }, (error) => {
-        resultsDiv.innerHTML = `<div class="nearby-status is-error">Erreur de géolocalisation : ${error.message}</div>`;
-    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+            const nearest = computeNearestStopsByName(await catalogPromise, lat, lon, NEARBY_RESULTS_LIMIT);
+            resultsDiv.innerHTML = nearest.length ? renderNearbyStopsListHtml(nearest) : '<div class="nearby-status">Aucun arrêt trouvé à proximité.</div>';
+        } catch (e) { resultsDiv.innerHTML = '<div class="nearby-status is-error">Erreur lors de la recherche des arrêts.</div>'; }
+    }, (error) => { resultsDiv.innerHTML = `<div class="nearby-status is-error">Erreur de géolocalisation : ${error.message}</div>`; }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
 };
 
 window.closeNearbyModal = function() {
@@ -2785,6 +2658,8 @@ window.onclick = function(event) {
     if (event.target === nearbyModal) window.closeNearbyModal();
     if (event.target === helpModal) window.closeHelpModal();
     if (event.target === tlModal) window.closeTimelineModal();
+    const gotifyModal = document.getElementById('gotify-modal');
+    if (event.target === gotifyModal && typeof window.closeGotifyModal === 'function') window.closeGotifyModal();
 };
 
 document.addEventListener('keydown', (event) => {
@@ -2796,6 +2671,8 @@ document.addEventListener('keydown', (event) => {
         if (nearbyModal && nearbyModal.style.display === 'block') window.closeNearbyModal();
         const tlModal = document.getElementById('timeline-modal');
         if (tlModal && tlModal.style.display === 'block') window.closeTimelineModal();
+        const gotifyModal = document.getElementById('gotify-modal');
+        if (gotifyModal && gotifyModal.style.display === 'block' && typeof window.closeGotifyModal === 'function') window.closeGotifyModal();
     }
 });
 
@@ -2969,44 +2846,6 @@ window.clearStopSelection = function() {
     renderHomeScreen();
 };
 
-window.searchStops = async function() {
-    const query = document.getElementById('stop-search-input').value;
-    const list = document.getElementById('stop-results');
-
-    updateSearchInputActions(query.length > 0);
-
-    if (!query || query.trim().length === 0) { list.style.display = 'none'; return; }
-
-    try {
-        const res = await fetch(`/api/search_stops?q=${encodeURIComponent(query)}`);
-        syncServerUpdatedAt(res);
-        const stops = await res.json();
-
-        if (stops.length === 0) {
-            list.style.display = 'none';
-            return;
-        }
-
-        list.innerHTML = '';
-        stops.forEach((s, i) => {
-            const li = document.createElement('li');
-            li.className = 'stop-result-item';
-            li.style.setProperty('--stagger-idx', String(Math.min(i, 8)));
-            const communeHtml = s.commune ? `<span class="stop-result-commune">${s.commune}</span>` : '';
-            li.innerHTML = `
-                <div class="stop-result-main">
-                    <span class="stop-result-name">${s.stop_name}</span>
-                    ${communeHtml}
-                </div>
-                ${renderStopBadges(s.routes)}
-            `;
-            li.onclick = () => window.selectStop(s.stop_id, s.stop_name, false, s.commune || '');
-            list.appendChild(li);
-        });
-        list.style.display = 'block';
-    } catch (e) { console.error(e); }
-};
-
 function renderIndexDepartureCards(schedules) {
     let html = `<div class="departures-cards-list">`;
     schedules.forEach((s, i) => {
@@ -3016,13 +2855,7 @@ function renderIndexDepartureCards(schedules) {
     return html;
 }
 
-function renderStopAlertPreviewCard() {
-    const relevant = allAlerts.filter(a => currentStopRouteNames.has(a.route_name));
-    if (relevant.length === 0) return '';
-    const first = relevant[0];
-    const extraCount = relevant.length > 1 ? ` (+${relevant.length - 1})` : '';
-    return '';
-}
+function renderStopAlertPreviewCard() { return ''; }
 
 window.selectStop = async function(stopId, stopName, preserveFilters = false, stopCommune = '') {
     const isNewStop = currentFilteredStopId !== stopId;
@@ -3267,7 +3100,6 @@ async function initDashboard() {
     }
 }
 
-
 // ==========================================
 // --- PARTAGE NATIF & GOTIFY (ACCUEIL UNIQUEMENT) ---
 // ==========================================
@@ -3358,6 +3190,7 @@ window.submitGotifyFeedback = async function(event) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
+            if (typeof window.__tisseoNotifyFeedbackSent === 'function') window.__tisseoNotifyFeedbackSent();
             if (msgEl) msgEl.value = '';
             if (contactEl) contactEl.value = '';
             if (statusEl) {
@@ -3380,8 +3213,6 @@ window.submitGotifyFeedback = async function(event) {
         if (submitBtn) submitBtn.disabled = false;
     }
 };
-
-
 
 function _refreshLocalCountdownTick() {
     try {
@@ -3480,13 +3311,15 @@ if (!window.__tisseoVisibilitySyncInstalled) {
     window.addEventListener('focus', _syncOnWindowFocus);
 }
 
+function startScheduleRefreshTimers(refreshFn, fullSyncFn) {
+    setInterval(refreshFn, 30000);
+    setInterval(_refreshLocalCountdownTick, 2000);
+    setInterval(fullSyncFn, 600000);
+}
 function initIndex() {
     initDashboard();
-    setInterval(refreshActiveIndexSchedules, 30000);
-    setInterval(_refreshLocalCountdownTick, 2000);
-    setInterval(initDashboard, 600000);
+    startScheduleRefreshTimers(refreshActiveIndexSchedules, initDashboard);
 }
-
 
 // ==========================================
 // --- LOGIQUE SPECIFIQUE : DISPLAY ---
@@ -3641,9 +3474,7 @@ function initDisplay() {
     loadDisplayStopBadges();
     fetchSchedulesDisplay();
     fetchDisplayAlerts();
-    setInterval(fetchSchedulesDisplay, 30000);
-    setInterval(_refreshLocalCountdownTick, 2000);
-    setInterval(fetchDisplayAlerts, 600000);
+    startScheduleRefreshTimers(fetchSchedulesDisplay, fetchDisplayAlerts);
 }
 
 // ==========================================
@@ -3734,7 +3565,6 @@ const BUS_SVG_TOPDOWN = `
     </g>
 </svg>
 `;
-
 
 const TRAM_SVG_TOPDOWN = `
 <svg viewBox="0 0 56 136" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -4297,9 +4127,6 @@ function syncEmptySavedStopsLayout() {
   const DEBOUNCE_MS = 180;
   let timerId = null;
 
-  const origSearchStops = typeof window.searchStops === "function" ? window.searchStops : null;
-  if (!origSearchStops) return;
-
   async function runImmediateSearch() {
     const input = document.getElementById("stop-search-input");
     const list = document.getElementById("stop-results");
@@ -4380,7 +4207,6 @@ function syncEmptySavedStopsLayout() {
       runImmediateSearch();
     }, DEBOUNCE_MS);
   };
-
 
 })();
 
@@ -4630,7 +4456,6 @@ function syncEmptySavedStopsLayout() {
   }, true);
 })();
 
-
 (function(){
   const FB_CD_KEY = "tisseo_feedback_cd_until_v1";
   const FB_CD_SEC = 60;
@@ -4691,17 +4516,11 @@ function syncEmptySavedStopsLayout() {
     }
   }, true);
 
-  const _origFetch = window.fetch;
-  window.fetch = async function(...args) {
-    const res = await _origFetch.apply(this, args);
-    const url = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
-    if (url.includes("/api/feedback") && res.ok) {
-      setFbCooldown(FB_CD_SEC);
-      const statusEl = document.getElementById("feedback-status");
-      if (statusEl) statusEl.dataset.cdActive = "1";
-      syncFeedbackCooldownUI();
-    }
-    return res;
+  window.__tisseoNotifyFeedbackSent = function() {
+    setFbCooldown(FB_CD_SEC);
+    const statusEl = document.getElementById("feedback-status");
+    if (statusEl) statusEl.dataset.cdActive = "1";
+    syncFeedbackCooldownUI();
   };
 })();
 
@@ -5036,34 +4855,48 @@ function _renderItineraryOptionsList(rawOpts) {
     legs.forEach((l, li) => {
       const fromLabel = l.from_stop_name || (li === 0 ? depNameFallback : "");
       const destLabel = l.headsign || l.to_stop_name || "Direction";
-      const subText = fromLabel
-        ? `${_fmtSecToClock(l.depart_time)} de ${fromLabel}`
-        : `${_fmtSecToClock(l.depart_time)} → ${_fmtSecToClock(l.arrive_time)}`;
       const rowPosClass = li === 0 ? (legs.length === 1 ? "is-only" : "is-first") : "";
 
-      rowsHtml.push(`
-        <div class="itin-tl-row ${rowPosClass}">
-          <div class="itin-tl-rail">
-            <span class="badge itin-tl-badge" style="background-color:#${l.route_color || "e63967"};color:#${l.route_text_color || "ffffff"};">${l.route_name}</span>
-          </div>
-          <div class="itin-tl-leg-body">
-            <span class="itin-leg-dest">${destLabel}</span>
-            <span class="itin-leg-sub">${subText}</span>
-          </div>
-        </div>`);
+      if (li === 0) {
+        rowsHtml.push(`
+          <div class="itin-tl-row ${rowPosClass}">
+            <div class="itin-tl-start-line">
+              <span>${fromLabel || "Départ"}</span>
+              <span class="itin-tl-time-pill">${_fmtSecToClock(l.depart_time)}</span>
+            </div>
+            <div class="itin-tl-leg-card">
+              <div class="itin-tl-leg-row">
+                <div class="itin-tl-dir-pill" style="background-color:#${l.route_color || "e63967"};color:#${l.route_text_color || "ffffff"};">
+                <span class="itin-tl-dir-code">${l.route_name}</span>
+                <span class="itin-tl-dir-sep">-</span>
+                <span class="itin-tl-dir-text">${destLabel}</span>
+              </div>
+                <span class="itin-tl-leg-dur"><svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span>${Math.max(1, Math.round(((l.arrive_time || l.depart_time) - l.depart_time) / 60))} min</span></span>
+              </div>
+            </div>
+          </div>`);
+      }
 
       if (li < legs.length - 1) {
         const nextLeg = legs[li + 1];
         const xferStop = l.to_stop_name || nextLeg?.from_stop_name || "cet arrêt";
         const waitMin = Math.max(1, Math.round(((nextLeg?.depart_time || l.arrive_time) - l.arrive_time) / 60));
+        const nextDest = nextLeg?.headsign || nextLeg?.to_stop_name || "Direction";
         rowsHtml.push(`
           <div class="itin-tl-row">
-            <div class="itin-tl-rail">
-              <span class="itin-tl-node" aria-hidden="true"></span>
+            <div class="itin-tl-xfer-card">
+              <span>${xferStop}</span>
+              <span class="itin-tl-wait-pill">${_fmtSecToClock(l.arrive_time)} → ${_fmtSecToClock(nextLeg?.depart_time)}</span>
             </div>
-            <div class="itin-tl-xfer-body">
-              <span>Correspondance à ${xferStop}</span>
-              <span class="itin-tl-xfer-wait">• ${_fmtSecToClock(l.arrive_time)} (${waitMin} min d'attente)</span>
+            <div class="itin-tl-leg-card">
+              <div class="itin-tl-leg-row">
+                <div class="itin-tl-dir-pill" style="background-color:#${nextLeg?.route_color || "e63967"};color:#${nextLeg?.route_text_color || "ffffff"};">
+                <span class="itin-tl-dir-code">${nextLeg?.route_name || ""}</span>
+                <span class="itin-tl-dir-sep">-</span>
+                <span class="itin-tl-dir-text">${nextDest}</span>
+              </div>
+                <span class="itin-tl-leg-dur"><svg class="delay-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span>${Math.max(1, Math.round(((nextLeg?.arrive_time || nextLeg?.depart_time || 0) - (nextLeg?.depart_time || 0)) / 60))} min</span></span>
+              </div>
             </div>
           </div>`);
       }
@@ -5073,11 +4906,9 @@ function _renderItineraryOptionsList(rawOpts) {
     const finalStopName = lastLeg?.to_stop_name || arrNameFallback;
     rowsHtml.push(`
       <div class="itin-tl-row is-last">
-        <div class="itin-tl-rail">
-          <span class="itin-tl-node is-arrival" aria-hidden="true"></span>
-        </div>
-        <div class="itin-tl-end-body">
-          <span>Arrivée à ${finalStopName} • ${_fmtSecToClock(o.arrive_time)}</span>
+        <div class="itin-tl-end-card">
+          <span>${finalStopName}</span>
+          <span class="itin-tl-time-pill">${_fmtSecToClock(o.arrive_time)}</span>
         </div>
       </div>`);
 
@@ -5161,7 +4992,6 @@ document.addEventListener("keydown", (ev) => {
     if (modal && modal.style.display === "block") closeItineraryModal();
   }
 });
-
 
 // ==========================================
 // --- ALERTES TERRAIN COMMUNAUTAIRES (3A) ---
@@ -5410,25 +5240,7 @@ function _crowdFindMatchingUserAlerts(linesList) {
 }
 
 function _crowdRenderUserAlertDedupCard(a) {
-    const tag = typeof _crowdCategoryLabel === 'function' ? _crowdCategoryLabel(a.category) : 'Panne';
-    const parsedLines = a.line
-        ? String(a.line).split(',').map(s => s.trim()).filter(Boolean)
-        : (typeof _crowdAlertLinesList === 'function' ? _crowdAlertLinesList(a) : []);
-    const rawLines = parsedLines.slice(0, 6);
-    const badgesHtml = rawLines.length
-        ? `<span class="stop-badges crowd-view-badges">${rawLines.map(code => {
-            const { bg, fg } = typeof _crowdResolveLineColors === 'function' ? _crowdResolveLineColors(code) : { bg: '#e36c0a', fg: '#ffffff' };
-            return `<span class="badge crowd-view-badge" style="background-color:${bg};color:${fg};">${code}</span>`;
-        }).join('')}</span>`
-        : '';
-    const busTxt = a.vehicle_ref ? ' • Bus' : '';
-    const stopLabel = `${a.stop_name || a.stop_id}${busTxt}`;
-    const distTxt = (typeof crowdUserCoords !== 'undefined' && crowdUserCoords && typeof a.distance_km === 'number') ? ` • ${formatNearbyDistance(a.distance_km)}` : '';
-    const ageTxt = typeof _crowdFormatAge === 'function' ? _crowdFormatAge(a) : '';
-    const conf = a.confirmations || 1;
-    const thumbSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
-    const crossSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    return `<div class="departure-card crowd-alert-card"><div class="dep-card-main"><div class="crowd-alert-line-type"><span class="crowd-type-lead">${_crowdTypeLeadingIconSvg(a.category)}<span class="crowd-type-title">${tag}</span></span>${badgesHtml}</div><div class="crowd-alert-line-stop">${stopLabel}</div><div class="dep-card-sub">${conf} confirmation${conf > 1 ? 's' : ''}${distTxt}${ageTxt ? ` • ${ageTxt}` : ''}</div></div><div class="crowd-card-actions"><button type="button" class="crowd-round-btn is-confirm" onclick="confirmCrowdAlert('${a.id}')" title="Confirmer" aria-label="Confirmer">${thumbSvg}</button><button type="button" class="crowd-round-btn is-resolve" onclick="resolveCrowdAlert('${a.id}')" title="Réduire la durée de moitié" aria-label="Réduire la durée de moitié">${crossSvg}</button></div></div>`;
+    return _crowdCardHtml(a);
 }
 
 function _crowdRenderTisseoDedupBox(linesList) {
@@ -5489,7 +5301,6 @@ function _crowdComputeRowWidths(count) {
     }
     return widths;
 }
-
 
 function _crowdUpdateProgressiveVisibility() {
     const hasStop = Boolean(crowdStop && crowdStop.stop_id);
@@ -5684,7 +5495,6 @@ function _crowdSetStatus(txt, cls = '') {
     el.textContent = txt || '';
     el.className = 'gotify-status-msg' + (cls ? ' ' + cls : '');
 }
-
 
 function _crowdGetMissingRequirementLabel() {
     const inpVal = (document.getElementById('crowd-stop-input')?.value || '').trim();
@@ -6042,7 +5852,6 @@ window.toggleCrowdViewLine = function(upperCode) {
     renderCrowdAlertsView();
 };
 
-
 const _CROWD_VOTES_STORAGE_KEY = 'tisseo_crowd_votes_v1';
 
 function _crowdGetVotesMap() {
@@ -6055,13 +5864,6 @@ function _crowdGetVotesMap() {
     }
 }
 
-function _crowdGetUserVote(alertId) {
-    if (!alertId) return null;
-    const map = _crowdGetVotesMap();
-    const v = map[String(alertId)];
-    return (v === 'up' || v === 'down') ? v : null;
-}
-
 function _crowdSetUserVote(alertId, voteType) {
     if (!alertId) return;
     try {
@@ -6071,6 +5873,7 @@ function _crowdSetUserVote(alertId, voteType) {
         } else {
             delete map[String(alertId)];
         }
+_jsonStorageMem.set(_CROWD_VOTES_STORAGE_KEY, map);
         localStorage.setItem(_CROWD_VOTES_STORAGE_KEY, JSON.stringify(map));
     } catch (_) {}
 }
@@ -6110,7 +5913,6 @@ function _crowdApplyAplatStyle(btn, active, kind) {
         btn.style.removeProperty('transition');
     }
 }
-
 
 function _crowdComputeAlertCardOpacity(alertObj, nowSec) {
     if (!alertObj) return 1;
@@ -6168,7 +5970,6 @@ function _crowdApplyProgressiveCardOpacities() {
     });
 }
 
-
 function _crowdEnsureSidebarSectionTitle() {
     const signBtn = Array.from(document.querySelectorAll('button, a')).find(el => {
         const txt = (el.textContent || '').trim();
@@ -6216,31 +6017,28 @@ function _crowdSyncVoteButtonsUI() {
     });
 }
 
+function _crowdRunUiPass() {
+    if (window._crowdUiPassRunning) return;
+    window._crowdUiPassRunning = true;
+    try {
+        _crowdSyncVoteButtonsUI();
+        if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
+        if (typeof _crowdDecorateBadges === 'function' && crowdActiveAlerts.length) _crowdDecorateBadges();
+    } finally { window._crowdUiPassRunning = false; }
+}
 function _crowdInstallVoteObserver() {
     if (window._crowdVoteObserverInstalled || !document.body) return;
     window._crowdVoteObserverInstalled = true;
-    let timer = null;
+    let rafId = null;
     const obs = new MutationObserver(() => {
-        if (timer) return;
-        timer = requestAnimationFrame(() => {
-            timer = null;
-            _crowdSyncVoteButtonsUI();
-            _crowdApplyProgressiveCardOpacities();
-        });
+        if (window._crowdUiPassRunning || rafId) return;
+        rafId = requestAnimationFrame(() => { rafId = null; _crowdRunUiPass(); });
     });
-    obs.observe(document.body, { childList: true, subtree: true });
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 }
-
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        _crowdSyncVoteButtonsUI();
-        _crowdInstallVoteObserver();
-    });
-} else {
-    _crowdSyncVoteButtonsUI();
-    _crowdInstallVoteObserver();
-}
-
+    document.addEventListener('DOMContentLoaded', () => { _crowdRunUiPass(); _crowdInstallVoteObserver(); });
+} else { _crowdRunUiPass(); _crowdInstallVoteObserver(); }
 
 let _crowdLockedOrderIds = null;
 let _crowdOrderLockTimer = null;
@@ -6279,7 +6077,7 @@ function _crowdApplyLockedOrderToContainer(container) {
 window.confirmCrowdAlert = async function(id) {
     if (typeof _crowdLockCurrentAlertOrder === 'function') _crowdLockCurrentAlertOrder(10000);
     if (!id) return;
-    const prev = _crowdGetUserVote(id);
+    const prev = _crowdGetVotesMap()[String(id)] || null;
     if (prev === 'up') {
         _crowdSetUserVote(id, null);
         _crowdSyncVoteButtonsUI();
@@ -6305,7 +6103,7 @@ window.confirmCrowdAlert = async function(id) {
 window.resolveCrowdAlert = async function(id) {
     if (typeof _crowdLockCurrentAlertOrder === 'function') _crowdLockCurrentAlertOrder(10000);
     if (!id) return;
-    const prev = _crowdGetUserVote(id);
+    const prev = _crowdGetVotesMap()[String(id)] || null;
     if (prev === 'down') {
         _crowdSetUserVote(id, null);
         _crowdSyncVoteButtonsUI();
@@ -6374,26 +6172,24 @@ window.renderCrowdAlertsView = function() {
     }).join('');
 };
 
-function _crowdCardHtml(a) {
+function _crowdCardHtml(a, opts = {}) {
+    const extraCls = opts.extraClass ? ` ${opts.extraClass}` : '';
+    const staggerAttr = (typeof opts.staggerIdx === 'number') ? ` style="--stagger-idx:${Math.min(opts.staggerIdx, 8)};"` : '';
     const tag = typeof _crowdCategoryLabel === 'function' ? _crowdCategoryLabel(a.category) : 'Panne';
-    const parsedLines = a.line
-        ? String(a.line).split(',').map(s => s.trim()).filter(Boolean)
-        : (typeof _crowdAlertLinesList === 'function' ? _crowdAlertLinesList(a) : []);
+    const parsedLines = a.line ? String(a.line).split(',').map(s => s.trim()).filter(Boolean) : (typeof _crowdAlertLinesList === 'function' ? _crowdAlertLinesList(a) : []);
     const rawLines = parsedLines.slice(0, 6);
-    const badgesHtml = rawLines.length
-        ? `<span class="stop-badges crowd-view-badges">${rawLines.map(code => {
-            const { bg, fg } = typeof _crowdResolveLineColors === 'function' ? _crowdResolveLineColors(code) : { bg: '#e36c0a', fg: '#ffffff' };
-            return `<span class="badge crowd-view-badge" style="background-color:${bg};color:${fg};">${code}</span>`;
-        }).join('')}</span>`
-        : '';
-    const busTxt = a.vehicle_ref ? ' • Bus' : '';
-    const stopLabel = `${a.stop_name || a.stop_id}${busTxt}`;
-    const distTxt = (typeof crowdUserCoords !== 'undefined' && crowdUserCoords && typeof a.distance_km === 'number') ? ` • ${formatNearbyDistance(a.distance_km)}` : '';
-    const ageTxt = typeof _crowdFormatAge === 'function' ? _crowdFormatAge(a) : '';
+    const badgesHtml = rawLines.length ? `<span class="stop-badges crowd-view-badges">${rawLines.map(code => { const { bg, fg } = typeof _crowdResolveLineColors === 'function' ? _crowdResolveLineColors(code) : { bg: '#e36c0a', fg: '#ffffff' }; return `<span class="badge crowd-view-badge" style="background-color:${bg};color:${fg};">${code}</span>`; }).join('')}</span>` : '';
+    const stopLabel = `${a.stop_name || a.stop_id}${a.vehicle_ref ? ' • Bus' : ''}`;
+    const hasDist = (typeof crowdUserCoords !== 'undefined' && crowdUserCoords && typeof a.distance_km === 'number');
+    const distFormatted = hasDist ? formatNearbyDistance(a.distance_km) : '';
+    const distPrefix = hasDist && opts.distPrefix ? `${distFormatted} • ` : '';
+    const distSuffix = hasDist && !opts.distPrefix ? ` • ${distFormatted}` : '';
     const conf = a.confirmations || 1;
-    const thumbSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
-    const crossSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    return `<div class="departure-card crowd-alert-card"><div class="dep-card-main"><div class="crowd-alert-line-type"><span class="crowd-type-lead">${_crowdTypeLeadingIconSvg(a.category)}<span class="crowd-type-title">${tag}</span></span>${badgesHtml}</div><div class="crowd-alert-line-stop">${stopLabel}</div><div class="dep-card-sub">${conf} confirmation${conf > 1 ? 's' : ''}${distTxt}${ageTxt ? ` • ${ageTxt}` : ''}</div></div><div class="crowd-card-actions"><button type="button" class="crowd-round-btn is-confirm" onclick="confirmCrowdAlert('${a.id}')" title="Confirmer" aria-label="Confirmer">${thumbSvg}</button><button type="button" class="crowd-round-btn is-resolve" onclick="resolveCrowdAlert('${a.id}')" title="Réduire la durée de moitié" aria-label="Réduire la durée de moitié">${crossSvg}</button></div></div>`;
+    const ageTxt = typeof _crowdFormatAge === 'function' ? _crowdFormatAge(a) : '';
+    const sz = opts.extraClass === 'trafic-crowd-card' ? 15 : 16;
+    const thumbSvg = `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>`;
+    const crossSvg = `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+    return `<div class="departure-card crowd-alert-card${extraCls}"${staggerAttr}><div class="dep-card-main"><div class="crowd-alert-line-type"><span class="crowd-type-lead">${_crowdTypeLeadingIconSvg(a.category)}<span class="crowd-type-title">${tag}</span></span>${badgesHtml}</div><div class="crowd-alert-line-stop">${stopLabel}</div><div class="dep-card-sub">${distPrefix}${conf} confirmation${conf > 1 ? 's' : ''}${distSuffix}${ageTxt ? ` • ${ageTxt}` : ''}</div></div><div class="crowd-card-actions"><button type="button" class="crowd-round-btn is-confirm" onclick="confirmCrowdAlert('${a.id}')" title="Confirmer" aria-label="Confirmer">${thumbSvg}</button><button type="button" class="crowd-round-btn is-resolve" onclick="resolveCrowdAlert('${a.id}')" title="Réduire la durée de moitié" aria-label="Réduire la durée de moitié">${crossSvg}</button></div></div>`;
 }
 
 function _crowdTypeLeadingIconSvg(cat) {
@@ -6472,26 +6268,6 @@ function _crowdDecorateBadges() {
     });
 }
 
-if (!window.__crowdBadgeObserverInstalled) {
-    window.__crowdBadgeObserverInstalled = true;
-    let _crowdObsRaf = null;
-    const _crowdObs = new MutationObserver((mutations) => {
-        if (!crowdActiveAlerts.length) return;
-        for (const m of mutations) {
-            if (m.target && m.target.classList && (m.target.classList.contains('crowd-badge-ico') || m.target.classList.contains('has-crowd-warn'))) continue;
-            if (_crowdObsRaf) cancelAnimationFrame(_crowdObsRaf);
-            _crowdObsRaf = requestAnimationFrame(() => {
-                _crowdObsRaf = null;
-                _crowdDecorateBadges();
-            });
-            break;
-        }
-    });
-    const _startObs = () => _crowdObs.observe(document.body, { childList: true, subtree: true });
-    if (document.body) _startObs();
-    else document.addEventListener('DOMContentLoaded', _startObs);
-}
-
 document.addEventListener('DOMContentLoaded', () => {
     _crowdSyncHomeButton();
     const holdBtn = document.getElementById('crowd-hold-send-btn');
@@ -6520,68 +6296,20 @@ if (!window._crowdOpacityIntervalInstalled) {
         } catch (_) {}
     }, 15000);
 }
-if (!window._crowdFormPromptObserverInstalled && document.body) {
-    window._crowdFormPromptObserverInstalled = true;
-    let _promptRaf = null;
-    const _promptObs = new MutationObserver(() => {
-        if (_promptRaf) return;
-        _promptRaf = requestAnimationFrame(() => {
-            _promptRaf = null;
-            if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
-        });
-    });
-    _promptObs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
-    document.addEventListener('input', () => {
-        if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
-    }, true);
-    document.addEventListener('change', () => {
-        if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
-    }, true);
-    document.addEventListener('click', () => {
-        setTimeout(() => {
-            if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
-        }, 0);
-    }, true);
-    if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
+if (!window._crowdFormPromptListenersInstalled) {
+    window._crowdFormPromptListenersInstalled = true;
+    const _syncPrompt = () => { if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt(); };
+    document.addEventListener('input', _syncPrompt, true);
+    document.addEventListener('change', _syncPrompt, true);
+    document.addEventListener('click', () => requestAnimationFrame(_syncPrompt), true);
+    _syncPrompt();
 }
-
 (function _ensureStartupAlertsLoad() {
-    function runOnce() {
-        try {
-            if (typeof _crowdFetchAndRenderView === 'function') _crowdFetchAndRenderView();
-        } catch (_) {}
-        try {
-            if (typeof window.filterAlerts === 'function') window.filterAlerts();
-        } catch (_) {}
-        try {
-            if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt();
-        } catch (_) {}
-    }
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            runOnce();
-            setTimeout(runOnce, 400);
-        });
-    } else {
-        runOnce();
-        setTimeout(runOnce, 400);
-    }
-})();
-
-if (!window._crowdSidebarTitleHookInstalled) {
-    window._crowdSidebarTitleHookInstalled = true;
-    const _runSidebarTitle = () => {
-        try {
-            if (typeof _crowdEnsureSidebarSectionTitle === 'function') _crowdEnsureSidebarSectionTitle();
-        } catch (_) {}
+    const runOnce = () => {
+        try { if (typeof _crowdFetchAndRenderView === 'function') _crowdFetchAndRenderView(); } catch (_) {}
+        try { if (typeof window.filterAlerts === 'function') window.filterAlerts(); } catch (_) {}
+        try { if (typeof _crowdSyncHoldVisibilityAndPrompt === 'function') _crowdSyncHoldVisibilityAndPrompt(); } catch (_) {}
     };
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            _runSidebarTitle();
-            setTimeout(_runSidebarTitle, 300);
-        });
-    } else {
-        _runSidebarTitle();
-        setTimeout(_runSidebarTitle, 300);
-    }
-}
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', runOnce, { once: true });
+    else runOnce();
+})();
