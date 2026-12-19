@@ -3427,6 +3427,8 @@ def _parse_board_lines_param(lines_raw):
     return out
 
 
+_STOP_BOARD_CACHE = {}
+_STOP_BOARD_TTL_SEC = 15.0
 @app.route("/api/stop_board/<path:stop_id>")
 def api_stop_board(stop_id):
     now_ts = int(time.time())
@@ -3443,6 +3445,19 @@ def api_stop_board(stop_id):
     grp_ids = list(_resolve_stop_group_ids(stop_id) or [stop_id])
     if stop_id not in grp_ids:
         grp_ids.append(stop_id)
+    _sb_key = (stop_id, tuple(grp_ids), quai_mode, tuple(sorted(lines_map.items())), limit, now_ts // 15)
+    _sb_now = time.monotonic()
+    _sb_hit = _STOP_BOARD_CACHE.get(_sb_key)
+    if _sb_hit and (_sb_now - _sb_hit[0]) < _STOP_BOARD_TTL_SEC:
+        _c_payload, _c_comm, _c_quais = _sb_hit[1]
+        resp = jsonify(_c_payload)
+        resp.headers["X-Data-Updated-At"] = str(now_ts)
+        resp.headers["X-Board-Cache"] = "HIT"
+        if _c_comm:
+            resp.headers["X-Stop-Commune"] = _url_quote(_c_comm)
+        if _c_quais:
+            resp.headers["X-Stop-Quais"] = _url_quote(json.dumps(_c_quais))
+        return resp
     placeholders = ",".join("?" for _ in grp_ids)
 
     commune = ""
@@ -3671,8 +3686,12 @@ def api_stop_board(stop_id):
         "theoretical_next": theo_all,
         "missing_theoretical": missing_theo,
     }
+    if len(_STOP_BOARD_CACHE) > 2048:
+        _STOP_BOARD_CACHE.clear()
+    _STOP_BOARD_CACHE[_sb_key] = (time.monotonic(), (payload, commune, quais if len(quais) == 2 else None))
     resp = jsonify(payload)
     resp.headers["X-Data-Updated-At"] = str(now_ts)
+    resp.headers["X-Board-Cache"] = "MISS"
     if commune:
         resp.headers["X-Stop-Commune"] = _url_quote(commune)
     if len(quais) == 2:
