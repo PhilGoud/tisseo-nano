@@ -1316,15 +1316,39 @@ def _load_static_data_inner():
                         row.get('wheelchair_boarding', ''),
                         resolve_commune(row.get('stop_lat', ''), row.get('stop_lon', ''))
                     ) for row in reader]
-                    cur.executemany("""
-                        INSERT OR REPLACE INTO stops_info 
-                        (stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, platform_code, wheelchair_boarding, commune)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, stops_data)
+                    if USE_POSTGRES:
+                        execute_batch(
+                            cur._cur,
+                            """INSERT INTO stops_info
+                            (stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, platform_code, wheelchair_boarding, commune)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT (stop_id) DO UPDATE SET
+                                stop_code = EXCLUDED.stop_code,
+                                stop_name = EXCLUDED.stop_name,
+                                stop_lat = EXCLUDED.stop_lat,
+                                stop_lon = EXCLUDED.stop_lon,
+                                location_type = EXCLUDED.location_type,
+                                parent_station = EXCLUDED.parent_station,
+                                platform_code = EXCLUDED.platform_code,
+                                wheelchair_boarding = EXCLUDED.wheelchair_boarding,
+                                commune = EXCLUDED.commune""",
+                            stops_data,
+                            page_size=2000,
+                        )
+                    else:
+                        cur.executemany("""
+                            INSERT OR REPLACE INTO stops_info 
+                            (stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, platform_code, wheelchair_boarding, commune)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, stops_data)
                 conn.commit()
                 logger.info("✔ Ingestion des stops terminée !")
                 rebuild_commune_stops(conn)
             except Exception as e:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
                 logger.error(f"Erreur lors de l'ingestion de stops.txt : {e}")
 
         cur.execute("SELECT count(*) FROM routes_info")
@@ -1343,11 +1367,28 @@ def _load_static_data_inner():
                         row.get('route_text_color', ''),
                         row.get('route_type', '')
                     ) for row in reader]
-                    cur.executemany("""
-                        INSERT OR REPLACE INTO routes_info 
-                        (route_id, agency_id, route_short_name, route_long_name, route_color, route_text_color, route_type)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, routes_data)
+                    if USE_POSTGRES:
+                        execute_batch(
+                            cur._cur,
+                            """INSERT INTO routes_info
+                            (route_id, agency_id, route_short_name, route_long_name, route_color, route_text_color, route_type)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT (route_id) DO UPDATE SET
+                                agency_id = EXCLUDED.agency_id,
+                                route_short_name = EXCLUDED.route_short_name,
+                                route_long_name = EXCLUDED.route_long_name,
+                                route_color = EXCLUDED.route_color,
+                                route_text_color = EXCLUDED.route_text_color,
+                                route_type = EXCLUDED.route_type""",
+                            routes_data,
+                            page_size=2000,
+                        )
+                    else:
+                        cur.executemany("""
+                            INSERT OR REPLACE INTO routes_info 
+                            (route_id, agency_id, route_short_name, route_long_name, route_color, route_text_color, route_type)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, routes_data)
                 conn.commit()
                 if stops_routes_sig:
                     if USE_POSTGRES:
@@ -1363,6 +1404,10 @@ def _load_static_data_inner():
                     conn.commit()
                 logger.info("✔ Ingestion des routes terminée !")
             except Exception as e:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
                 logger.error(f"Erreur lors de l'ingestion de routes.txt : {e}")
 
     with _open_db_conn() as merge_conn:
