@@ -10,3 +10,4 @@ __pycache__/
 # Secrets & environnement local
 *.sqlite*
 sync_gtfs.log
+sync_ban_31.log
